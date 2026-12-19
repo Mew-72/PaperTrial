@@ -1,0 +1,5 @@
+/data/
+/backtest_results/
+/logs/
+/*.sqlite*
+/*.log

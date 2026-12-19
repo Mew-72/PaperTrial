@@ -1,0 +1,25 @@
+{
+  "dry_run": true,
+  "dry_run_wallet": 60,
+  "stake_currency": "USDT",
+  "stake_amount": 12,
+  "max_open_trades": 4,
+  "trading_mode": "spot",
+  "fee": 0.0065,
+  "exchange": {
+    "name": "binance",
+    "pair_whitelist": ["BTC/USDT", "ETH/USDT", "SOL/USDT", "DOGE/USDT"],
+    "pair_blacklist": [],
+    "enable_ws": false,
+    "ccxt_config": {
+      "timeout": 60000,
+      "aiohttp_trust_env": true,
+      "options": {"include_OS_certificates": true, "fetchMarkets": {"types": ["spot"]}}
+    }
+  },
+  "pairlists": [{"method": "StaticPairList"}],
+  "entry_pricing": {"price_side": "other", "use_order_book": true, "order_book_top": 1},
+  "exit_pricing": {"price_side": "other", "use_order_book": true, "order_book_top": 1},
+  "unfilledtimeout": {"entry": 1, "exit": 1, "unit": "minutes"},
+  "initial_state": "running"
+}

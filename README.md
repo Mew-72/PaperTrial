@@ -1,5 +1,7 @@
 # PaperTrial
 
+See [the daily Freqtrade paper experiment](trend/README.md) for a separate Binance spot trial, cost assumptions and backtest results. The Coinbase worker below keeps its own database and rules.
+
 ## Codespaces and Telegram
 
 A 2-core Codespace is enough for testing. [Session limits](https://docs.github.com/en/codespaces/setting-your-user-preferences/setting-your-timeout-period-for-github-codespaces) prevent unattended 24/7 use. Re-run the worker after restart. Keep basket.db in your workspace. Deleting a codespace deletes its local database.

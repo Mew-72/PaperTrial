@@ -33,3 +33,26 @@ class Basket(unittest.TestCase):
         self.assertEqual(self.s["cash"],5000)
         self.step("BTC-USD")
         self.assertEqual(self.s["cash"],4000)
+
+    def test_pause(self):
+        self.step("BTC-USD")
+        self.s["paused"] = True
+        self.step("ETH-USD")
+        self.step("BTC-USD",122,98)
+        self.assertFalse(self.s["positions"])
+        self.assertFalse(self.s["pending"])
+
+    @patch("bot.CHAT","123")
+    def test_private(self):
+        import control, time
+        def call(chat,cmd):
+            update = dict(message=dict(chat=chat,text=cmd,date=time.time()))
+            return control.command(update,self.s,{}, {},lambda:"")
+        self.assertIsNone(call(dict(id=123,type="group"),"/pause"))
+        self.assertIsNone(call(dict(id=999,type="private"),"/pause"))
+        self.assertFalse(self.s.get("paused"))
+        chat = dict(id=123,type="private")
+        call(chat,"/pause")
+        self.assertIn("paused",call(chat,"/status"))
+        call(chat,"/resume")
+        self.assertFalse(self.s["paused"])

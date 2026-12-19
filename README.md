@@ -1,5 +1,27 @@
 # PaperTrial
 
+## Codespaces and Telegram
+
+A 2-core Codespace is enough for testing. [Session limits](https://docs.github.com/en/codespaces/setting-your-user-preferences/setting-your-timeout-period-for-github-codespaces) prevent unattended 24/7 use. Re-run the worker after restart. Keep basket.db in your workspace. Deleting a codespace deletes its local database.
+
+Create a bot via [BotFather](https://t.me/BotFather) with /newbot. Send /start to the new bot privately. In your Codespace, use the following commands. Skip the copy if .env already exists.
+
+~~~bash
+git pull --ff-only
+python -m pip install -r requirements.txt
+umask 077
+cp -n .env.example .env
+nano .env
+python bot.py --chat
+nano .env
+python basket.py --check
+python -u basket.py
+~~~
+
+First edit sets TG_TOKEN. Second edit sets TG_CHAT to your own numeric ID from --chat. Save in nano with Ctrl+O, Enter, Ctrl+X. Alternatively set both as repository-scoped [Codespaces secrets](https://github.com/settings/codespaces) and restart the Codespace. Existing environment values override .env. Never commit tokens. Use a dedicated bot with no webhook and only one polling process.
+
+The menu registers automatically. /status shows equity and recent feed activity. /positions lists holdings. /recent lists events. /pause blocks entries and keeps exits running. /resume re-enables entries. /help lists commands. Pause persists in basket.db. Commands older than two minutes cannot change pause state. Alerts are best effort. Telegram works only while the worker runs.
+
 ## Shared crypto portfolio (recommended for the small account trial)
 
 From your existing clone on Windows, run
@@ -11,7 +33,7 @@ python basket.py --check
 python basket.py
 ~~~
 
-No credentials needed. The check waits for live quotes and 21 completed one-minute candles per market without touching your account state. Use one basket process. Stop with Ctrl+C. Resume from basket.db. To start a fresh trial rename that database while stopped. Settings FEE_BPS and TRIAL_DAYS work as below. This separate mode has console and SQLite event logs only. AI and Telegram remain in the older BTC comparison mode.
+No credentials needed. The check waits for live quotes and 21 completed one-minute candles per market without touching your account state. Use one basket process. Stop with Ctrl+C. Resume from basket.db. To start a fresh trial rename that database while stopped. Settings FEE_BPS and TRIAL_DAYS work as below. Includes optional Telegram alerts and control. AI remains in BTC comparison mode.
 
 BTC, ETH, SOL and DOGE against USD share 5000 points ($60 fixed equivalent). Each minute a close above the previous 20 closes can trigger a 1000-point fractional buy, one per pair. At most 4000 deployed. New entries stop at realized account value of 4750 or less. Signals expire in 30 seconds. Entries require a ticker at least 250 ms after detection, spread up to 0.1% and sufficient displayed ask size.
 
@@ -20,7 +42,7 @@ BTC, ETH, SOL and DOGE against USD share 5000 points ($60 fixed equivalent). Eac
 On the Ubuntu VM follow the setup below, skip enabling paper if you only want the basket, then run from your clone
 
 ~~~bash
-sudo install -m 644 basket.py bot.py upstox.py requirements.txt /opt/paper/
+sudo install -m 644 basket.py control.py bot.py upstox.py requirements.txt /opt/paper/
 sudo -u paper /opt/paper/.venv/bin/python -m pip install -r /opt/paper/requirements.txt
 sudo install -m 644 basket.service /etc/systemd/system/
 sudo systemctl daemon-reload

@@ -7,7 +7,8 @@ import sys
 import threading
 import time
 
-from bot import DAYS, FEE, ROOT, fetch
+from control import Control
+from bot import TOKEN, CHAT, DAYS, FEE, ROOT, fetch
 
 PAIRS = ["BTC-USD", "ETH-USD", "SOL-USD", "DOGE-USD"]
 
@@ -61,12 +62,14 @@ def process(state, symbol, tick, signals, now):
             del positions[symbol]
             events.append(f"{symbol} sell {bid} {pos['exit']} net {proceeds-1000:+.2f} pts")
     realized = state["cash"] + 1000*len(positions)
+    if state.get("paused"):
+        pending.clear()
     if not done and symbol in signals:
         end, breakout, created = signals[symbol]
         if end > state["bars"].get(symbol, 0):
             state["bars"][symbol] = end
             pending.pop(symbol, None)
-            if breakout and not pos and 0 <= now-end-60 < 60:
+            if breakout and not state.get('paused') and not pos and 0 <= now-end-60 < 60:
                 pending[symbol] = created
     if symbol in pending:
         created = pending[symbol]
@@ -98,6 +101,15 @@ def main():
     results = queue.Queue()
     threading.Thread(target=scans, args=(results,), daemon=True).start()
     signals, last, bids = {}, {}, {}
+    control = None
+    if not check:
+        db.execute("CREATE TABLE IF NOT EXISTS controls(id INTEGER PRIMARY KEY,paused INTEGER)")
+        row = db.execute("SELECT paused FROM controls WHERE id=1").fetchone()
+        state["paused"] = bool(row and row[0])
+        if TOKEN and CHAT:
+            control = Control(state,last,bids)
+        elif TOKEN or CHAT or state["paused"]:
+            print("Telegram disabled: set both TG_TOKEN and TG_CHAT. Paused:",state["paused"])
     report = time.time()+10
     started = time.time()
     while True:
@@ -129,15 +141,26 @@ def main():
                             print("Live quotes and candle scans verified", bids)
                             return
                         continue
+                    if control:
+                        state["paused"] = control.paused.is_set()
+                        if control.reset_pending.is_set():
+                            state["pending"].clear()
+                            control.reset_pending.clear()
                     initial = state["start"] is None
                     events = process(state, name, tick, signals, now)
+                    if control:
+                        control.publish(state,last,bids)
                     if initial or events:
                         with db:
                             db.execute("INSERT OR REPLACE INTO state VALUES(1,?)", (json.dumps(state),))
                             db.executemany("INSERT INTO events VALUES(?,?)", [(t,e) for e in events])
                         for event in events:
                             print(event, flush=True)
+                            if control:
+                                control.messages.put(event)
                         if events and events[-1].startswith("Complete"):
+                            if control:
+                                control.messages.join()
                             return
                     if now >= report:
                         equity = state["cash"]

@@ -1,0 +1,7 @@
+/data/
+/backtest_results/
+/logs/
+/*.sqlite*
+/*.log
+/runtime/
+/.paper.lock

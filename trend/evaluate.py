@@ -57,7 +57,7 @@ def run(period, fee):
         return json.loads(archive.read(path.stem + ".json"))["strategy"]
 
 
-def metrics(result, prices, period, fee):
+def daily_equity(result, prices, period, fee):
     """Value open positions daily, including the estimated cost to exit."""
     start, end = period.split("-")
     days = pd.date_range(start, end, tz="UTC", freq="D")
@@ -72,8 +72,8 @@ def metrics(result, prices, period, fee):
     for trade in trades:
         if trade["fee_open"] != fee or trade["fee_close"] != fee:
             raise ValueError("Unexpected simulated fees")
-        entry = pd.Timestamp(trade["open_date"])
-        exit_day = pd.Timestamp(trade["close_date"])
+        entry = pd.Timestamp(trade["open_date"]).normalize()
+        exit_day = pd.Timestamp(trade["close_date"]).normalize()
         open_days = days[(days >= entry) & (days < exit_day)]
         proceeds = prices[trade["pair"]].loc[open_days] * (1 - fee)
         basis = trade["open_rate"] * (1 + fee)
@@ -82,6 +82,17 @@ def metrics(result, prices, period, fee):
 
     if abs(equity.iloc[-1] - result["final_balance"]) > 0.0001:
         raise ValueError("Equity does not match Freqtrade")
+    return equity
+
+
+def metrics(result, prices, period, fee):
+    equity = daily_equity(result, prices, period, fee)
+    return performance(result, equity)
+
+
+def performance(result, equity):
+    initial = result["starting_balance"]
+    trades = result["trades"]
     peak = equity.cummax().clip(lower=initial)
     return {
         "trades": len(trades),

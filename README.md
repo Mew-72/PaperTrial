@@ -1,6 +1,6 @@
 # PaperTrial
 
-See [the daily Freqtrade paper experiment](trend/README.md) for a separate Binance spot trial, cost assumptions and backtest results. The Coinbase worker below keeps its own database and rules.
+See [the Freqtrade paper wallet](trend/README.md) for live Binance spot data, a ₹5,000 simulated budget, native Telegram controls and backtest results. The Coinbase worker below keeps its own database and rules.
 
 ## Codespaces and Telegram
 

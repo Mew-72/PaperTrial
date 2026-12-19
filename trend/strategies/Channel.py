@@ -49,6 +49,12 @@ class Channel(PaperOnly, IStrategy):
         # Match the basket worker's 250-point realized loss entry freeze.
         # Freqtrade otherwise approves entry if this callback raises.
         try:
+            if "amount" in kwargs:
+                # Freqtrade may otherwise round a small order up to an exchange minimum.
+                cost = kwargs["amount"] * kwargs["rate"]
+                limit = float(self.config["stake_amount"])
+                if not 0 < cost <= limit + 1e-8:
+                    return False
             return (
                 Trade.get_total_closed_profit() > -0.05 * self.config["dry_run_wallet"]
             )

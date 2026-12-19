@@ -3,3 +3,5 @@
 /logs/
 /*.sqlite*
 /*.log
+/runtime/
+/.paper.lock

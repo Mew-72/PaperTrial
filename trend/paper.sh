@@ -2,4 +2,4 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 source .venv/bin/activate
-exec freqtrade trade --userdir . -c config.json --strategy SmallChannel --db-url sqlite:///small.sqlite
+exec flock --no-fork --nonblock --conflict-exit-code 75 .paper.lock python paper.py "$@"

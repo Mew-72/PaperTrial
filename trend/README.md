@@ -2,7 +2,19 @@
 
 This paper bot tests whether holding breakouts for weeks can cover PaperTrial's trading costs. It runs separately from the Coinbase basket and uses public Binance USDT spot prices. The two exchanges can give different signals and fills.
 
-## Run a paper wallet
+## GitHub Codespaces
+
+Create a 2-core Codespace on the branch containing this directory. The Python 3.12 dev container installs both sets of requirements in `trend/.venv` and runs the repository and strategy tests. It leaves trading stopped. From the repository root, start the smaller paper wallet with
+
+```sh
+bash trend/paper.sh
+```
+
+Look for the dry-run notice and a `RUNNING` heartbeat. If the Binance API is unavailable in the Codespace region, the offline tests can still pass but the worker needs working market access. Stop with Ctrl-C. Codespaces can suspend when idle, so this is for supervised testing. Restart with the same command to reuse `trend/small.sqlite`. Deleting the Codespace deletes its local wallet history.
+
+To rerun setup after a dependency change, use `bash .devcontainer/setup.sh` with the worker stopped.
+
+## Run a paper wallet outside Codespaces
 
 Use Python 3.12 in a separate environment. Run these commands from this directory. No exchange credentials are needed. The machine must be able to access the Binance public API.
 

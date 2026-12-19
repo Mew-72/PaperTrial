@@ -1,0 +1,15 @@
+[Unit]
+Description=BTC paper trial
+After=network-online.target
+Wants=network-online.target
+[Service]
+User=paper
+WorkingDirectory=/opt/paper
+Environment=PYTHONUTF8=1
+ExecStart=/opt/paper/.venv/bin/python -u /opt/paper/bot.py
+Restart=on-failure
+RestartSec=30
+NoNewPrivileges=true
+PrivateTmp=true
+[Install]
+WantedBy=multi-user.target

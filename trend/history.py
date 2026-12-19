@@ -41,17 +41,18 @@ def download(coin, timeframe="1d"):
     return df
 
 
-def validate(df, expected, coin):
+def validate(df, expected, coin, *, allow_zero_volume=False):
     values = df.iloc[:, 1:].to_numpy()
     if (
         df.date.tolist() != expected.tolist()
         or not np.isfinite(values).all()
-        or not (values > 0).all()
+        or not (values[:, :4] > 0).all()
+        or not ((df.volume >= 0) if allow_zero_volume else (df.volume > 0)).all()
         or (df.low > df[["open", "close"]].min(axis=1)).any()
         or (df.high < df[["open", "close"]].max(axis=1)).any()
     ):
         raise ValueError(
-            f"{coin}: invalid prices, volume or missing days ({len(df)} rows)"
+            f"{coin}: invalid prices, volume or missing bars ({len(df)} rows)"
         )
 
 

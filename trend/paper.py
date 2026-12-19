@@ -183,6 +183,25 @@ def check_market(pairs):
         print(f"{pair} live last price {ticker['lastPrice']}")
 
 
+def check_orderbook(pair):
+    # A successful ticker request alone cannot verify the worker's sync CCXT path.
+    import ccxt
+
+    settings = json.loads((ROOT / "config.json").read_text())["exchange"]["ccxt_config"]
+    try:
+        book = ccxt.binance(settings).publicGetDepth(
+            {"symbol": pair.replace("/", ""), "limit": 10}
+        )
+        bid, ask = float(book["bids"][0][0]), float(book["asks"][0][0])
+        if not 0 < bid <= ask:
+            raise ValueError("Crossed or empty order book")
+    except (ccxt.BaseError, KeyError, IndexError, ValueError, TypeError):
+        raise ValueError(
+            f"{pair} public order book unavailable through CCXT."
+        ) from None
+    print(f"{pair} live bid {bid}, ask {ask}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -209,15 +228,17 @@ def main():
             "Telegram bot and private chat verified. Only one poller may use this token."
         )
     if args.check:
-        check_market(
-            json.loads((ROOT / "config.json").read_text())["exchange"]["pair_whitelist"]
-        )
+        pairs = json.loads((ROOT / "multi.json").read_text())["exchange"][
+            "pair_whitelist"
+        ]
+        check_market(pairs)
+        check_orderbook(pairs[0])
     else:
         STATE.mkdir(mode=0o700, exist_ok=True)
     amount, slots = wallet(STATE, args.slots, args.check)
     env = native_env(os.environ, amount, slots, credentials)
     print(
-        f"QuietBreakout: {slots} slot(s), up to {env['FREQTRADE__STAKE_AMOUNT']} USDT each. Paper only.",
+        f"MultiSignal: {slots} slot(s), up to {env['FREQTRADE__STAKE_AMOUNT']} USDT each. Paper only.",
         flush=True,
     )
     if not args.check:
@@ -231,8 +252,10 @@ def main():
                 ".",
                 "-c",
                 "config.json",
+                "-c",
+                "multi.json",
                 "--strategy",
-                "QuietBreakout",
+                "MultiSignal",
                 "--db-url",
                 "sqlite:///runtime/paper.sqlite",
             ],

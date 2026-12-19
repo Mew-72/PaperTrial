@@ -9,7 +9,7 @@ import zipfile
 import pandas as pd
 
 from budget import allocation
-from evaluate import BASE, ROOT, WINDOWS, daily_equity, performance
+from evaluate import LEGACY_COST, ROOT, WINDOWS, daily_equity, performance
 from history import DATA, OTHER, PAIRS
 
 # Freeze the reference amount for repeatability. Live wallets get a new INR quote.
@@ -64,7 +64,7 @@ def backtest(period, slots, variant, names, reuse):
             "--backtest-directory",
             str(directory),
             "--fee",
-            str(COSTS.get(variant, BASE)),
+            str(COSTS.get(variant, LEGACY_COST)),
         ]
         if variant == "detail":
             command += ["--timeframe-detail", "4h"]
@@ -99,7 +99,7 @@ def summarize(reuse):
     rows = []
     for period, slots, variant, names in scenarios():
         results = backtest(period, slots, variant, names, reuse)
-        fee = COSTS.get(variant, BASE)
+        fee = COSTS.get(variant, LEGACY_COST)
         for name in names:
             r = results[name]
             cap = float(allocation(WALLET, slots)["FREQTRADE__STAKE_AMOUNT"])

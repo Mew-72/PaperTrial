@@ -11,16 +11,16 @@ from history import DATA, PAIRS
 
 ROOT = Path(__file__).resolve().parent
 RESULTS = ROOT / "backtest_results" / "comparison"
-BASE = 0.0065
+LEGACY_COST = 0.0065  # Keep the original four-pair CSV studies reproducible.
 WINDOWS = [
-    ("early", "20210101-20231231", BASE),
-    ("later", "20240101-20261130", BASE),
+    ("early", "20210101-20231231", LEGACY_COST),
+    ("later", "20240101-20261130", LEGACY_COST),
     ("higher_cost", "20240101-20261130", 0.01),
 ]
 for year in range(2021, 2026):
-    WINDOWS.append(("annual", f"{year}1201-{year + 1}1130", BASE))
+    WINDOWS.append(("annual", f"{year}1201-{year + 1}1130", LEGACY_COST))
     if year < 2025:
-        WINDOWS.append(("annual", f"{year + 1}0601-{year + 2}0531", BASE))
+        WINDOWS.append(("annual", f"{year + 1}0601-{year + 2}0531", LEGACY_COST))
 
 
 def run(period, fee):

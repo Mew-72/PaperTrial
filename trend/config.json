@@ -5,7 +5,7 @@
   "stake_amount": 12,
   "max_open_trades": 4,
   "trading_mode": "spot",
-  "fee": 0.0065,
+  "fee": 0.0015,
   "exchange": {
     "name": "binance",
     "pair_whitelist": ["BTC/USDT", "ETH/USDT", "SOL/USDT", "DOGE/USDT"],
@@ -14,6 +14,7 @@
     "ccxt_config": {
       "timeout": 60000,
       "aiohttp_trust_env": true,
+      "requests_trust_env": true,
       "options": {"include_OS_certificates": true, "fetchMarkets": {"types": ["spot"]}}
     }
   },

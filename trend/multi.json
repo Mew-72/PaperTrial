@@ -1,0 +1,10 @@
+{
+  "exchange": {
+    "pair_whitelist": [
+      "BTC/USDT", "ETH/USDT", "SOL/USDT", "DOGE/USDT", "XRP/USDT",
+      "BNB/USDT", "ADA/USDT", "LINK/USDT", "LTC/USDT", "TRX/USDT",
+      "NEAR/USDT", "UNI/USDT", "SUI/USDT", "AAVE/USDT", "AVAX/USDT",
+      "XLM/USDT", "BCH/USDT", "FIL/USDT", "ZEC/USDT", "PEPE/USDT"
+    ]
+  }
+}

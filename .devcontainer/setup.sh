@@ -11,5 +11,5 @@ uv pip install -r requirements.txt -r trend/requirements.txt
 uv pip check
 python -m unittest
 cd trend
-python -m unittest test_trend test_paper
-echo 'PaperTrial tests passed. From the repository root, run bash trend/paper.sh to start QuietBreakout.'
+python -m unittest
+echo 'PaperTrial tests passed. From the repository root, run bash trend/paper.sh to start MultiSignal.'

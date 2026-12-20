@@ -8,7 +8,7 @@ from opportunities import CACHE, END
 from research import RESULTS, START, TEST
 from strategies.lab.models import DAY
 from strategies.lab.replay import replay
-from strategies.lab.rules import RULES
+from strategies.lab.rules import RULES, STOP, TARGET
 
 
 def periods(market):
@@ -38,6 +38,28 @@ def periods(market):
                 )
             )
     return runs
+
+
+def outcomes():
+    """Count overlapping, settled hypothetical signals independently of fills."""
+    records = []
+    for market in ("crypto", "nse"):
+        for holdout in (False, True):
+            frame = pd.read_feather(CACHE / f"scored-{market}-{holdout}.feather")
+            move = frame.value / frame.stake - 1
+            target = move >= TARGET[market] - 1e-10
+            records.append(
+                {
+                    "market": market,
+                    "period": "holdout" if holdout else "walk",
+                    "signals": len(frame),
+                    "target_or_higher": int(target.sum()),
+                    "target_pct": 100 * target.mean(),
+                    "stop_or_lower": int((move <= -STOP[market] + 1e-10).sum()),
+                    "mean_net_pct": frame.net.mean(),
+                }
+            )
+    return pd.DataFrame(records)
 
 
 def benchmarks():
@@ -81,6 +103,7 @@ if __name__ == "__main__":
         .reset_index()
     )
     for name, df in (
+        ("outcomes", outcomes()),
         ("fortnights", data),
         ("stability", grouped),
         ("benchmarks", benchmarks()),

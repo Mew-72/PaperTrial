@@ -1,18 +1,20 @@
 """Real-time Binance spot paper wallet. Research uses the dated walk-forward runner."""
 
 import logging
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 from freqtrade.enums import RunMode, SignalDirection
 from freqtrade.persistence import Trade
 
 if __package__:
-    from .lab.rules import RULES, STOP, WARMUP, clean, enrich
+    from .lab.rules import CRYPTO_FEE, RULES, STOP, WARMUP, clean, enrich
     from .lab.selection import Selector, exit_check, loss_state
     from .MultiSignal import MultiSignal
     from .portfolio import Signal, day_start
 else:
-    from lab.rules import RULES, STOP, WARMUP, clean, enrich
+    from lab.rules import CRYPTO_FEE, RULES, STOP, WARMUP, clean, enrich
     from lab.selection import Selector, exit_check, loss_state
     from MultiSignal import MultiSignal
     from portfolio import Signal, day_start
@@ -35,6 +37,12 @@ class Adaptive(MultiSignal):
         self.journal.selector = Selector(
             Path(self.config["user_data_dir"]) / "runtime", "crypto"
         )
+
+        with closing(sqlite3.connect(self.journal.path)) as db:
+            self.previous_targets = set(
+                db.execute("""SELECT pair,tag FROM decisions JOIN opportunities USING(pair,tag)
+                    WHERE version LIKE 'short-v1-%' AND reason='submitted'""")
+            )
 
     def populate_indicators(self, dataframe, metadata):
         frame = super().populate_indicators(dataframe, metadata)
@@ -93,8 +101,17 @@ class Adaptive(MultiSignal):
             reason = None
             if now - int(tag.partition("@")[2]) > 90:
                 reason = "stale_data"
-            elif self.journal.selector.veto(pair, int(now)):
-                reason = "paused_or_news"
+            elif (pair, tag) in self.allowed:
+                with closing(sqlite3.connect(self.journal.path)) as db, db:
+                    reason = self.journal.selector.recheck(
+                        db,
+                        pair,
+                        tag,
+                        int(now),
+                        kwargs["rate"],
+                        kwargs["amount"] * kwargs["rate"],
+                        self.config.get("fee", CRYPTO_FEE),
+                    )
             if reason:
                 self.journal.claim(pair, tag, reason)
                 self.allowed.discard((pair, tag))
@@ -123,4 +140,5 @@ class Adaptive(MultiSignal):
             current_rate,
             (current_time - trade.open_date_utc).total_seconds(),
             current_time.timestamp(),
+            legacy=(pair, trade.enter_tag) in self.previous_targets,
         )

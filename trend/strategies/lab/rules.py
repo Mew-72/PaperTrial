@@ -1,5 +1,6 @@
 """Finite-window features and local entry rules. Called only on completed bars."""
 
+from math import isfinite
 from typing import NamedTuple
 
 import numpy as np
@@ -52,7 +53,12 @@ FEATURES = (
 WARMUP = 310
 # Price thresholds, excluding commissions. A smaller move is typical in NSE cash stocks.
 STOP = {"crypto": 0.015, "nse": 0.006}
-TARGET = {"crypto": 0.032, "nse": 0.013}
+LEGACY_TARGET = {"crypto": 0.032, "nse": 0.013}
+# Entry is at the ask and exit thresholds are executable bids. Fixed gross
+# targets are tested as-is. Never stretch a target to make a trade qualify.
+TARGET = {"crypto": 0.058, "nse": 0.034}
+MIN_REWARD = 3.0
+POLICY = "net3-v2"
 CRYPTO_FEE = 0.0015
 # Sample standard Upstox cash brokerage. Extra execution allowance per side.
 SLIP = 0.0005
@@ -68,6 +74,52 @@ def stock_cost(buy, sell, *, delivery=False):
     stamp = buy * (0.00015 if delivery else 0.00003)
     taxable = brokerage + (20 if delivery else 0) + total * 0.000032
     return 1.18 * taxable + stt + stamp + total * (SLIP + 0.000001)
+
+
+class TradePlan(NamedTuple):
+    entry: float
+    stop: float
+    target: float
+    stake: float
+    risk: float
+    reward: float
+    ratio: float
+
+    @property
+    def allowed(self):
+        return (
+            all(isfinite(v) for v in self)
+            and 0 < self.stop < self.entry < self.target
+            and self.risk > 0
+            and self.ratio >= MIN_REWARD
+        )
+
+
+def trade_plan(market, entry, stake, fee=CRYPTO_FEE, *, impact_bps=0.0):
+    """Net loss at the stop vs net gain at target in the wallet's quote currency."""
+    if (
+        not all(isfinite(x) for x in (entry, stake, fee, impact_bps))
+        or min(entry, stake) <= 0
+        or min(fee, impact_bps) < 0
+    ):
+        raise ValueError("Invalid trade inputs")
+
+    def pnl(move):
+        value = stake * (1 + move)
+        costs = stock_cost(stake, value) if market == "nse" else fee * (stake + value)
+        return value - stake - costs - stake * impact_bps / 10000
+
+    risk = -pnl(-STOP[market])
+    reward = pnl(TARGET[market])
+    return TradePlan(
+        entry,
+        entry * (1 - STOP[market]),
+        entry * (1 + TARGET[market]),
+        stake,
+        risk,
+        reward,
+        reward / risk,
+    )
 
 
 def clean(df, market):

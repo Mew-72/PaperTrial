@@ -12,10 +12,21 @@ import pandas as pd
 from .india import IST
 from .intel import Intel, review_for
 from .models import ARTIFACTS, DAY, Ensemble, evidence
-from .rules import FEATURES, RULES, STOCK_STAKE, STOP, TARGET, regime, stock_cost
+from .rules import (
+    COIN_STAKE,
+    FEATURES,
+    LEGACY_TARGET,
+    POLICY,
+    RULES,
+    STOCK_STAKE,
+    STOP,
+    TARGET,
+    regime,
+    stock_cost,
+    trade_plan,
+)
 
 log = logging.getLogger(__name__)
-VERSION = "short-v1"
 MAX_AGE = 56 * DAY
 
 
@@ -29,6 +40,9 @@ def schema(directory):
           screen INTEGER,verified INTEGER,wallet_ok INTEGER,news TEXT,explanation TEXT,
           mfe REAL DEFAULT 0,mae REAL DEFAULT 0,gap INTEGER DEFAULT 0,
           PRIMARY KEY(pair,tag));
+        CREATE TABLE IF NOT EXISTS plans(
+          pair TEXT, tag TEXT, signal_plan TEXT, order_plan TEXT, last_review TEXT,
+          PRIMARY KEY(pair,tag));
         CREATE TABLE IF NOT EXISTS reviews(
           week TEXT PRIMARY KEY, stamp INTEGER, version INTEGER, action TEXT,
           samples INTEGER, rules TEXT, wallet TEXT);
@@ -37,12 +51,12 @@ def schema(directory):
 
 
 def current_path(directory, market):
-    path = directory / "active.json"
+    path = directory / "active-net3.json"
     return path if path.exists() else ARTIFACTS / f"{market}.json"
 
 
 def weekly(directory, market, now):
-    week = datetime.fromtimestamp(now, IST).strftime("%G-W%V")
+    week = POLICY + " " + datetime.fromtimestamp(now, IST).strftime("%G-W%V")
     path = schema(directory)
     with closing(sqlite3.connect(path)) as db:
         if db.execute("SELECT 1 FROM reviews WHERE week=?", (week,)).fetchone():
@@ -56,19 +70,28 @@ def weekly(directory, market, now):
             """SELECT stamp,pair,strategy AS rule,exit_at AS ended,features,
             100*net_usdt/stake AS net,stake,stake*exit_price/entry_ask AS value
             FROM opportunities JOIN decisions USING(pair,tag)
-            WHERE stamp>=? AND exit_at<? AND gap=0 AND features IS NOT NULL AND stake>0
-            AND reason NOT IN ('book_unavailable','insufficient_depth','wide_spread','stale_data','session_closed')
+            WHERE version LIKE ? AND stamp>=? AND exit_at<? AND gap=0 AND features IS NOT NULL AND stake>0
+            AND reason NOT IN ('book_unavailable','insufficient_depth','wide_spread','stale_data','session_closed','risk_reward')
             ORDER BY stamp,pair,tag""",
             db,
-            params=(now - 161 * DAY, now),
+            params=(POLICY + "-%", now - 161 * DAY, now),
         )
         action = "retain"
         if not events.empty:
+            # The journal records crypto stakes in USDT. Use the same fixed
+            # INR notional as historical replays for both cash and stress fees.
+            if market == "crypto":
+                events["value"] = COIN_STAKE * events.value / events.stake
+                events["stake"] = COIN_STAKE
             feature_rows = pd.DataFrame(events.pop("features").map(json.loads).tolist())
             events = pd.concat([events, feature_rows], axis=1)
-            # First weeks can demote a deteriorating rule. Never promote on a
-            # handful of results or reuse any future part of a training label.
+            # Recheck a rolling window before enough live outcomes exist to fit
+            # new trees. Require five fresh dates before advancing a seeded review.
             history = now - events.stamp.min()
+            forward = events.loc[
+                events.stamp >= max(model.cutoff, now - 14 * DAY), "stamp"
+            ]
+            fresh_days = ((forward + 19800) // DAY).nunique()
             if history >= 56 * DAY:
                 try:
                     model = Ensemble.fit(market, events, now)
@@ -79,6 +102,9 @@ def weekly(directory, market, now):
             elif history >= 49 * DAY:
                 model.verify(events, now)
                 action = "verify"
+            elif model.history and fresh_days >= 5:
+                model.verify(events, now, rolling=True)
+                action = "rolling"
             else:
                 predictions = model.predict(events)
                 recent = predictions[
@@ -94,7 +120,7 @@ def weekly(directory, market, now):
                         model.card[name] = item
                         action = "demote"
         if action != "retain":
-            model.save(directory / "active.json")
+            model.save(directory / "active-net3.json")
         with db:
             db.execute(
                 "INSERT INTO reviews VALUES(?,?,?,?,?,?,?)",
@@ -146,10 +172,10 @@ def position_size(market, stake, quote):
     return stake
 
 
-def exit_check(market, rule, price, bid, age, now):
+def exit_check(market, rule, price, bid, age, now, *, legacy=False):
     if bid <= price * (1 - STOP[market]):
         return "price_stop"
-    if bid >= price * (1 + TARGET[market]):
+    if bid >= price * (1 + (LEGACY_TARGET if legacy else TARGET)[market]):
         return "target"
     if age >= RULES[rule].hours * 3600:
         return "time_limit"
@@ -184,12 +210,20 @@ def mark(db, o, row, q, stamp, market):
             o["tag"],
         ),
     )
+    legacy = (
+        db.execute(
+            "SELECT 1 FROM decisions WHERE pair=? AND tag=? AND version LIKE 'short-v1-%'",
+            (o["pair"], o["tag"]),
+        ).fetchone()
+        is not None
+    )
+    target = price * (1 + (LEGACY_TARGET if legacy else TARGET)[market])
     bid = q.bid
     if low <= price * (1 - STOP[market]):
         bid = min(bid, price * (1 - STOP[market]))
-    elif high >= price * (1 + TARGET[market]):
-        bid = price * (1 + TARGET[market])
-    why = exit_check(market, rule, price, bid, age, q.observed)
+    elif high >= target:
+        bid = target
+    why = exit_check(market, rule, price, bid, age, q.observed, legacy=legacy)
     if not why:
         return
     stake = o["stake"]
@@ -225,13 +259,21 @@ class Selector:
         except sqlite3.Error:
             return {}
 
-    def veto(self, pair, now):
-        return (
-            self.paused.exists()
-            or review_for(self.cache(now), self.market, pair)["veto"]
+    def recheck(self, db, pair, tag, now, entry, stake, fee):
+        """Reprice the proposed order and record any intervening news veto."""
+        state = review_for(self.cache(now), self.market, pair)
+        plan = trade_plan(self.market, entry, stake, fee)
+        db.execute(
+            "UPDATE plans SET order_plan=?, last_review=? WHERE pair=? AND tag=?",
+            (json.dumps(plan._asdict()), json.dumps(state), pair, tag),
         )
+        if self.paused.exists():
+            return "paused"
+        if state["veto"]:
+            return "news_veto"
+        return None if plan.allowed else "risk_reward"
 
-    def choose(self, db, stamp, rows, signals, risk, blocked, books):
+    def choose(self, db, stamp, rows, signals, risk, blocked, books, stake, fee):
         held, used, slots, freeze = risk
         now = int(time.time())
         news = self.cache(now)
@@ -256,13 +298,44 @@ class Selector:
         active = bool(model and model.ready and 0 <= now - model.cutoff <= MAX_AGE)
         chosen = set()
         outcomes = {}
-        for s in sorted(
-            signals,
-            key=lambda s: (-scored[s].edge if s in scored else 1e6, s.pair, s.name),
-        ):
+        reviews = {s: review_for(news, self.market, s.pair) for s in signals}
+
+        def ranking(s):
+            # Prefer confirmed tailwinds only within a five-basis-point edge band.
+            # Never change the model's return estimate or override eligibility.
+            edge = scored[s].edge if s in scored else -1e6
+            return (
+                -int(edge * 20),
+                reviews[s].get("bias") != "favorable",
+                -edge,
+                s.pair,
+                s.name,
+            )
+
+        for s in sorted(signals, key=ranking):
             record = scored.get(s)
-            state = review_for(news, self.market, s.pair)
+            state = reviews[s]
             q = books.get(s.pair)
+            plan = None
+            amount = position_size(self.market, stake, q)
+            if (
+                s.name in RULES
+                and q
+                and amount
+                and q.buy_impact_bps is not None
+                and q.sell_impact_bps is not None
+            ):
+                plan = trade_plan(
+                    self.market,
+                    q.ask,
+                    amount,
+                    fee,
+                    impact_bps=q.buy_impact_bps + q.sell_impact_bps,
+                )
+                db.execute(
+                    "INSERT INTO plans(pair,tag,signal_plan) VALUES(?,?,?)",
+                    (s.pair, s.tag, json.dumps(plan._asdict())),
+                )
             if s.name not in RULES:
                 reason = "legacy_shadow"
             elif (
@@ -277,8 +350,12 @@ class Selector:
                 reason = "book_unavailable"
             elif self.market == "nse" and q.ask > STOCK_STAKE:
                 reason = "share_too_large"
+            elif not plan or not plan.allowed:
+                reason = "risk_reward"
             elif state["veto"]:
-                reason = "news_veto"
+                reason = (
+                    "news_headwind" if state.get("bias") == "adverse" else "news_veto"
+                )
             elif self.paused.exists():
                 reason = "paused"
             elif freeze:
@@ -315,7 +392,7 @@ class Selector:
                 (
                     s.pair,
                     s.tag,
-                    f"{VERSION}-{model.cutoff if model else 'none'}",
+                    f"{POLICY}-{model.cutoff if model else 'none'}",
                     json.dumps(features[s], allow_nan=False) if s in features else None,
                     regime(rows[s.pair]) if s in features else None,
                     record.edge if record else None,

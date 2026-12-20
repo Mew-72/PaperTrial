@@ -5,9 +5,10 @@ from pathlib import Path
 
 import lightgbm as lgb
 import numpy as np
+import pandas as pd
 
 from .replay import replay
-from .rules import FEATURES, RULES
+from .rules import CRYPTO_FEE, FEATURES, MIN_REWARD, POLICY, RULES, STOP, TARGET
 
 DAY = 86400
 ARTIFACTS = Path(__file__).resolve().parents[2] / "models"
@@ -15,6 +16,9 @@ SCHEMA = list(FEATURES) + list(RULES)
 VALIDATION_DAYS = 35
 MIN_HISTORY = 300
 PROBE_DAYS = 14
+WINDOW_DAYS = VALIDATION_DAYS + PROBE_DAYS
+# Only decision scores and simulated outcomes, no OHLCV or news inputs.
+HISTORY = ["stamp", "ended", "rule", "pair", "stake", "value", "net", "edge"]
 
 
 def eligible_wallet(w):
@@ -69,18 +73,50 @@ def annotate(df, scorecard):
     return df
 
 
+def policy(market):
+    return [POLICY, STOP[market], TARGET[market], MIN_REWARD, CRYPTO_FEE]
+
+
 class Ensemble:
     def __init__(self, market, cutoff, trees, card):
         self.market, self.cutoff, self.trees, self.card = market, cutoff, trees, card
         self.wallet = {}
+        self.history = []
 
     @property
     def ready(self):
         return eligible_wallet(self.wallet)
 
-    def verify(self, events, cutoff):
+    def screened(self, events, cutoff):
+        window = events[
+            (events.stamp >= cutoff - WINDOW_DAYS * DAY) & (events.ended < cutoff)
+        ]
+        if window.empty:
+            return pd.DataFrame(columns=HISTORY)
+        scored = self.predict(window)
+        return scored.loc[scored.screen, HISTORY]
+
+    def seed(self, events):
+        # Only packaged models carry a short initial review window. It expires
+        # naturally as the weekly cutoff advances, and is never used to fit trees.
+        self.history = self.screened(events, self.cutoff).values.tolist()
+
+    def verify(self, events, cutoff, *, rolling=False):
         boundary = cutoff - PROBE_DAYS * DAY
-        completed = events[events.ended < cutoff]
+        if rolling and self.history:
+            previous = pd.DataFrame(self.history, columns=HISTORY)
+            if (previous.ended >= self.cutoff).any() or (
+                previous.stamp >= self.cutoff
+            ).any():
+                raise ValueError("Invalid historical review boundary")
+            forward = self.screened(events[events.stamp >= self.cutoff], cutoff)
+            completed = (
+                previous
+                if forward.empty
+                else pd.concat([previous, forward], ignore_index=True)
+            )
+        else:
+            completed = self.screened(events, cutoff)
         prior = completed[
             (completed.stamp >= boundary - VALIDATION_DAYS * DAY)
             & (completed.ended < boundary)
@@ -88,20 +124,18 @@ class Ensemble:
         probe = completed[completed.stamp >= boundary]
         # A position still unresolved at the cutoff must not disappear from a
         # constrained replay while quicker exits from the same batch survive.
-        if self.market == "crypto":
-            age = probe.rule.map({name: r.hours * 3600 for name, r in RULES.items()})
-            probe = probe[probe.stamp + age < cutoff]
-        else:
-            session_end = ((probe.stamp + 19800) // DAY) * DAY + 910 * 60 - 19800
-            probe = probe[session_end < cutoff]
-        self.card = {}
-        self.wallet = {}
-        if prior.empty or probe.empty:
-            return
-        checked = self.predict(prior)
-        self.card = evidence(checked[checked.screen])
-        scored = self.predict(probe)
-        eligible = scored[scored.selected].copy()
+        if not probe.empty:
+            if self.market == "crypto":
+                age = probe.rule.map(
+                    {name: r.hours * 3600 for name, r in RULES.items()}
+                )
+                probe = probe[probe.stamp + age < cutoff]
+            else:
+                session_end = ((probe.stamp + 19800) // DAY) * DAY + 910 * 60 - 19800
+                probe = probe[session_end < cutoff]
+        self.card = evidence(prior)
+        passing = [rule for rule, item in self.card.items() if item["pass"]]
+        eligible = probe[probe.rule.isin(passing)].copy()
         eligible["priority"] = eligible.edge
         self.wallet = replay(eligible, self.market, "wallet_check")
         self.wallet["stress_inr"] = replay(eligible, self.market, "wallet_check", True)[
@@ -162,10 +196,12 @@ class Ensemble:
 
     def save(self, path):
         payload = {
-            "format": 1,
+            "format": 2,
+            "policy": policy(self.market),
             "market": self.market,
             "cutoff": self.cutoff,
             "features": SCHEMA,
+            "history": self.history,
             "wallet": self.wallet,
             "card": self.card,
             "trees": [t.model_to_string() for t in self.trees],
@@ -179,7 +215,9 @@ class Ensemble:
     def load(cls, path, market, now):
         data = json.loads(path.read_text())
         if (
-            data["format"] != 1
+            data["format"] != 2
+            or market not in TARGET
+            or data.get("policy") != policy(market)
             or data["features"] != SCHEMA
             or data["market"] != market
             or data["cutoff"] > now
@@ -192,5 +230,6 @@ class Ensemble:
             [lgb.Booster(model_str=v) for v in data["trees"]],
             data["card"],
         )
+        model.history = data.get("history", [])
         model.wallet = data["wallet"]
         return model

@@ -2,15 +2,15 @@
 
 `bash trend/paper.sh` runs Freqtrade on Binance spot and, with an Upstox token, a second cash-equity simulator. Each uses ₹5,000 of **separate simulated capital**. Running both simulates ₹10,000 in total. There is no transfer between wallets, no leverage and no real order option.
 
-**Evidence is weak.** The automatic selection took zero trades on the December holdout. The unfiltered crypto and equity portfolios lost ₹255.93 and ₹254.27. The later crypto model passed a short verification window at the baseline cost but failed the higher-cost test. See the [research report](research/README.md) before interpreting results. No return or trade frequency is promised.
+**The current 1:3 models are observing both markets.** No wallet qualified in the latest check. The crypto verification lost ₹254.53 and no stock rule passed. The worker continues to score and follow hypothetical trades. See the [results](research/README.md) for target frequency and limitations.
 
-## Upgrade from research/spot-trend
+## Upgrade the paper worker
 
 Stop the running worker with Ctrl+C and back up the **whole** ignored `trend/runtime/` directory while stopped. Keep the same checkout so the wallet, fills and old open trades survive. Run from the repository root.
 
 ```bash
 git fetch origin
-git switch feature/adaptive-paper-bot
+git switch feature/session-news-risk-reward
 git pull --ff-only
 bash .devcontainer/setup.sh
 bash trend/paper.sh --check
@@ -31,9 +31,14 @@ Use Codespaces secrets or one KEY=value per line in a private, ignored .env. Exi
 | OPENAI_API_KEY, OPENAI_MODEL | Enables [Responses web search](https://developers.openai.com/api/docs/guides/tools-web-search) when opted in. The default model is gpt-6.3-astra. Use a model supporting web search and structured output. |
 | GEMINI_API_KEY | Enables [Gemini Decision 2](https://ai.google.dev/api/decisions/create-decision) on public news events found by the search. Requires access to that beta model. |
 
-One combined search runs at most every four hours across enabled public symbols. The worker asks for serious incidents, trading interruptions, regulatory actions and other material developments. It accepts recent timestamped events with HTTPS links listed by the search tool. Gemini assesses risk and support for up to four events per batch. Neither service receives the Upstox price feed, wallet, journal or broker credentials. The model can miss news, misunderstand an event or report the wrong publication time. A cited URL does not verify the underlying claim.
+### Two market reviews
 
-The shared ceiling is **6 searches and 24 Gemini requests per IST day** including failed attempts. It limits request counts. Provider fees depend on model, tools and tokens. Set account spending controls separately. SQLite stores attempts, model and prompt version, reported token usage, evidence and decisions, including across restarts. There is no provider call on the entry path. A recent high-risk flag or Gemini risk score of at least 0.75 vetoes a new position in the affected symbol or market for six hours from publication. Favorable news cannot authorize a trade. A missing review is visible and leaves the local checks in control. Missing prices or a missing local model block entries.
+With PAPER_NEWS=1 and credentials, the worker starts a combined public news search at **09:05 IST** and **12:30 IST**. NSE symbols participate on weekdays when UPSTOX_TOKEN is configured. Binance follows both windows every day. The news calendar does not exclude exchange holidays. The stock simulator independently checks that NSE is open before trading. Each slot has a 15-minute startup grace period. A persistent reservation prevents duplicate paid searches even after failure or restart. Missed slots are skipped.
+
+- OpenAI looks for earnings, guidance, filings, macro developments and market disruptions. It separates factual summaries from expected direction and a short explanation of the likely price effect. Only cited HTTPS links and dated reports are accepted. NSE searches cover the period since the previous weekday close, including weekend news on Mondays. Stock assessments expire at 15:30 IST. Crypto evidence expires six hours after publication. The two searches leave overnight gaps for crypto.
+- Gemini receives public evidence and the applicable holding horizon. It independently scores serious risk, support and grounds to reject a long. The worker keeps private quotes, portfolio data, trading credentials and technical features local. These AI scores are opinions. News can be missed or misinterpreted. A source link cannot establish the truth of a claim.
+- A credible high-risk flag, Gemini danger score of at least 0.75 or adverse score of at least 0.65 blocks entry. An active stock or market veto wins over favorable coverage. For an upward assessment, Gemini support of at least 0.60 and adverse score below 0.40 favor a trade only within the same five-basis-point band of predicted net return. A missing review is flagged and leaves the local checks in control. Neither a model API nor a web search runs during order selection.
+- Each review can request up to 12 Gemini assessments. The combined limit is **two searches and 24 Gemini requests per IST day**, including failed attempts. These limits count requests. Currency costs depend on provider pricing, tools and tokens. Daily usage, review status, cited evidence, model and prompt version are recorded locally.
 
 ## How a trade qualifies
 
@@ -41,16 +46,18 @@ The worker scans completed five-minute candles, with 15-minute, one-hour, four-h
 
 1. The [16 short-horizon rules](strategies/lab/rules.py) cover momentum, pullbacks, breakouts, compression, trend, failed lows, rebound, relative strength and opening ranges. Indicators use only completed candles. Gaps, invalid prices, weak depth, a spread above 10 basis points and entries older than 90 seconds are rejected.
 2. Two local LightGBM models per market estimate net percentage return and a win score. Candidates need a positive net estimate and a score of at least 0.32. Scores are experimental and uncalibrated. Rules must pass both the rule and constrained-wallet checks in the [verification protocol](research/README.md).
-3. After the vetoes, rank by predicted net return. Choose at most one new position per symbol and recheck limits. Binance uses Freqtrade's fresh order-book pricing. Upstox fetches a second depth snapshot and requires enough whole shares at the best ask. A paper order can still fail to fill.
-4. A background task checks for a new IST week at startup and every 30 minutes. Early reviews can demote a failing rule. With 49 days of completed observations the worker can recheck eligibility. After 56 days it attempts a rolling refit with at least 300 labeled training examples and both outcomes. Incomplete histories can delay promotion. Models older than 56 days cannot open trades. The journal records review activity and stores updated models in the ignored runtime directory. Keep the worker running to collect forward data.
+3. The local decision combines the latest available news with the live technical screen, verified strategy, book and wallet limits. New paper positions must offer **at least ₹3 of estimated net upside per ₹1 at risk**. The worker checks each plan at the signal ask and again at the proposed order price and size. Upstox requires enough whole shares at a fresh ask. Freqtrade refreshes Binance pricing before confirmation. A new veto can cancel a selected order.
+4. A background task checks for a new IST week at startup and every 30 minutes. After five recent dates with completed observations it can roll the historical verification window forward with new outcomes. Evidence from the previous, smaller targets is excluded. After 49 days of history the worker can verify from forward observations alone. After 56 days it attempts a refit with at least 300 training examples and both outcomes. A model older than 56 days cannot open trades. Keep the worker running to collect observations.
 
 | Per-wallet setting | Binance | Upstox |
 | --- | --- | --- |
 | Initial amount | ₹5,000 in paper USDT at initial saved FX | ₹5,000 cash |
 | Positions | Four by default, each up to 24.75% of initial capital | Two positions, up to ₹2,100 each, whole shares |
 | Scheduled holding time | 3 to 72 hours by rule, earlier stops and targets | Same day, first entry at 09:20 IST, last before 14:40, close from 15:10 |
-| Stop and target from entry | −1.5% and +3.2% | −0.6% and +1.3% |
+| Stop and target from entry | −1.5% and +5.8% | −0.6% and +3.4% |
 | Cost model | 0.15% each side including 0.05% allowance | Estimated [Upstox charges](https://upstox.com/brokerage-charges/) and 0.05% allowance each side |
+
+**Planned payoff differs from realized profit.** On a ₹2,100 stock position these thresholds model a loss of ₹20.38 at the stop and a gain of ₹63.45 at the target after estimated intraday costs. At the ₹1,237.50 crypto ceiling the estimates are ₹22.25 and ₹67.95. The calculation uses the entry ask, executable exit bids, estimated costs on each leg and measured depth impact at selection. A substandard plan is rejected without widening the target. Slippage, gaps, partial liquidity and time exits can worsen the realized ratio. Positions and shadows from the earlier worker keep their existing exits.
 
 The Binance budget uses a recent CoinGecko USDT/INR reference, with a WazirX ask fallback. The conversion and slot count persist in wallet.json. The optional first-run `--slots 1` limits concurrency to one and keeps the same per-position ceiling. Freqtrade's initial safety stop can display 10% before it applies the tighter custom stop. The NSE worker checks the exchange session, quotes and whole-share depth. If it misses the scheduled exit it retries in an open session and estimates delivery charges for an overnight position. Outages, gaps, polling and liquidity can extend holds and increase losses.
 
@@ -63,7 +70,7 @@ Freqtrade is the only Telegram poller. The private chat receives its Binance not
 | Command | What it shows or does |
 | --- | --- |
 | /report, /positions, /nse | Both ledgers, holdings or the stock account |
-| /recent, /why BTC, /why 1 | Recent decisions or the rationale for a symbol or fill ID. IDs are local to each wallet. |
+| /recent, /why BTC, /why 1 | Recent decisions, expected price impact, net risk and reward, or the rationale for a symbol or fill ID. IDs are local to each wallet. |
 | /rejected, /leaderboard, /models | Skipped wins and losses, 35-day shadow averages, model checks and eligibility |
 | /news, /costs | Public evidence, usage counts and trading-cost estimates |
 | /pause, /resume or /start | Pause both entry paths or resume within the risk limits |

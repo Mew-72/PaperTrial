@@ -12,15 +12,15 @@ from strategies.lab.rules import (
     COIN_STAKE,
     CRYPTO_FEE,
     FEATURES,
+    POLICY,
     RULES,
     STOCK_STAKE,
-    STOP,
-    TARGET,
     enrich,
     stock_cost,
+    trade_plan,
 )
 
-CACHE = walk_data.DATA.parents[1] / "backtest_results" / "lab"
+CACHE = walk_data.DATA.parents[1] / "backtest_results" / POLICY
 END = int(pd.Timestamp(walk_data.HOLDOUT_END, tz="UTC").timestamp())
 
 
@@ -53,8 +53,12 @@ def settle(df, market, pair, delivery=False):
             # No invented close-outs on historical days with missing late-session bars.
             if stock and not delivery and stamp[end] != stamp[i] + hold:
                 continue
-            stop = price * (1 - STOP[market])
-            target = price * (1 + TARGET[market])
+            plan = trade_plan(market, price, stake)
+            if not plan.allowed:
+                raise ValueError(
+                    "Research baseline does not satisfy the net reward rule"
+                )
+            stop, target = plan.stop, plan.target
             hits = np.flatnonzero((low[i:end] <= stop) | (high[i:end] >= target))
             if len(hits):
                 j = i + hits[0]

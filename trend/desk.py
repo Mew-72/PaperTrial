@@ -6,11 +6,11 @@ import sqlite3
 from contextlib import closing
 from datetime import datetime
 from pathlib import Path
-from zoneinfo import ZoneInfo
+
+from strategies.lab.context import IST, SLOTS, TTL, view
 
 ROOT = Path(__file__).resolve().parent
 STATE = ROOT / "runtime"
-IST = ZoneInfo("Asia/Kolkata")
 COMMANDS = (
     "report",
     "positions",
@@ -54,17 +54,30 @@ def ledger(root, market):
 
 
 def explain(row):
+    row = dict(row)
     info = json.loads(row["news"])
+    final = row.get("order_plan")
+    if final and row["last_review"]:
+        info = json.loads(row["last_review"])
     text = f"{as_time(row['stamp'])} {row['pair']} {row['tag']} • {row['reason']}\n{row['explanation']}"
     if row["edge"] is not None:
         text += f"\n{row['regime']} | predicted net {row['edge']:+.2f}% | win score {row['win']:.0%}"
         text += f"\nRule {'passed' if row['verified'] else 'blocked'}, wallet {'passed' if row['wallet_ok'] else 'blocked'} ({row['version']})"
+    if final or row.get("signal_plan"):
+        plan = json.loads(final or row["signal_plan"])
+        currency = "USDT" if "/" in row["pair"] else "INR"
+        text += f"\n{'Order check' if final else 'Signal plan'} • {currency} {plan['entry']:.8g}, stop {plan['stop']:.8g}, target {plan['target']:.8g}"
+        text += f"\nAfter costs • risk {plan['risk']:.4g}, reward {plan['reward']:.4g} {currency} • 1:{plan['ratio']:.3f}"
     text += "\nNews " + info["status"]
     if info.get("url"):
+        if info.get("impact"):
+            text += f" • {info['scope']} • {info['bias']}\nExpected direction {info['direction']} • {info['impact']}"
         if info.get("danger") is not None:
             text += (
                 f" | Gemini risk {info['danger']:.0%}, support {info['support']:.0%}"
             )
+        if info.get("against_long") is not None:
+            text += f" | against long {info['against_long']:.0%}"
         text += f"\n{info['summary']}\n{info['url']}"
     if row["entry_ask"]:
         text += f"\nShadow high/low {row['mfe']:+.2f}% / {row['mae']:+.2f}%"
@@ -74,7 +87,7 @@ def explain(row):
 
 
 def card(base, market, now):
-    path = base / "active.json"
+    path = base / "active-net3.json"
     if not path.exists():
         path = ROOT / f"models/{market}.json"
     model = json.loads(path.read_text())
@@ -166,6 +179,8 @@ def market_report(root, market, cmd, arg, start, end, now):
                     "WHERE pair IN (?,?)",
                     (arg.upper(), arg.upper() + "/USDT"),
                 )
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='plans'").fetchone():
+                joined += " LEFT JOIN plans USING(pair,tag) "
             sql = (
                 "SELECT *" + joined + clause + " ORDER BY stamp DESC,edge DESC LIMIT ?"
             )
@@ -220,10 +235,8 @@ def market_report(root, market, cmd, arg, start, end, now):
                 f"Skipped shadows closed: {sum(p > 0 for p in rejected)} wins missed, {sum(p < 0 for p in rejected)} losses avoided."
             )
         if cmd in ("leaderboard", "models"):
-            lines.append("Last 35 days • overlapping shadows, mean after costs")
-            where = (
-                " WHERE gap=0 AND features IS NOT NULL AND exit_at>=? AND exit_at<? "
-            )
+            lines.append("Last 35 days • 1:3 shadows, overlapping, mean after costs")
+            where = " WHERE version LIKE 'net3-v2-%' AND gap=0 AND features IS NOT NULL AND exit_at>=? AND exit_at<? "
             if cmd == "leaderboard":
                 for r in db.execute(
                     "SELECT strategy,count(*),avg(100*net_usdt/stake),avg(net_usdt>0)"
@@ -240,7 +253,7 @@ def market_report(root, market, cmd, arg, start, end, now):
                     ("Verified ML", "screen AND verified AND wallet_ok"),
                     (
                         "Gemini favorable",
-                        "json_extract(news,'$.support')>=0.6 AND json_extract(news,'$.veto')=0",
+                        "json_extract(news,'$.bias')='favorable'",
                     ),
                     ("News veto", "json_extract(news,'$.veto')=1"),
                     ("ML after veto", "screen AND json_extract(news,'$.veto')=0"),
@@ -309,15 +322,40 @@ def render(cmd="report", arg="", root=STATE, day=None, now=None):
                     else "No successful news search."
                 )
                 if cmd == "news":
-                    for p, t, s, u, r, d in db.execute(
-                        "SELECT pair,published,summary,url,risk,danger FROM news ORDER BY published DESC LIMIT 4"
-                    ):
-                        veto = (
-                            r or (d is not None and d >= 0.75)
-                        ) and 0 <= now.timestamp() - t < 21600
-                        lines.append(
-                            f"{as_time(t)} {p} {'VETO' if veto else ''} {s}\n{u}"
+                    lines.append(
+                        "Scheduled IST • "
+                        + " and ".join(f"{h:02d}:{m:02d}" for h, m in SLOTS.values())
+                    )
+                    if db.execute(
+                        "SELECT 1 FROM sqlite_master WHERE name='sessions'"
+                    ).fetchone():
+                        lines.extend(
+                            f"{name} • {status}"
+                            for name, status in db.execute(
+                                "SELECT slot,status FROM sessions WHERE day=? ORDER BY started",
+                                (str(day),),
+                            )
                         )
+                        for r in db.execute("""SELECT n.*,a.direction,a.impact,a.against_long,a.expires
+                                FROM news n LEFT JOIN assessments a ON n.id=a.news_id
+                                ORDER BY n.id DESC LIMIT 4"""):
+                            expires = r["expires"] or r["published"] + TTL
+                            bias = view(
+                                r["risk"],
+                                r["danger"],
+                                r["support"],
+                                r["against_long"],
+                                r["direction"],
+                            )
+                            status = (
+                                bias
+                                if r["published"] <= now.timestamp() < expires
+                                else "expired"
+                            )
+                            lines.append(
+                                f"{as_time(r['published'])} {r['pair']} • {status} • {r['summary']}\n"
+                                f"{r['direction'] or 'unknown'} • {r['impact'] or 'No assessment'}\n{r['url']}"
+                            )
         except sqlite3.Error:
             lines.append("News cache unavailable.")
     if day != now.date():

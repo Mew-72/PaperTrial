@@ -1,0 +1,5 @@
+market,period,signals,target_or_higher,target_pct,stop_or_lower,mean_net_pct
+crypto,walk,54346,3708,6.82295,26772,-0.30667
+crypto,holdout,5472,366,6.68860,3212,-0.46334
+nse,walk,8269,32,0.38699,3170,-0.38367
+nse,holdout,899,6,0.66741,305,-0.38583

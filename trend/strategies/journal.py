@@ -10,8 +10,10 @@ from typing import NamedTuple
 from freqtrade.exceptions import FreqtradeException
 
 if __package__:
+    from .lab.selection import mark, position_size
     from .portfolio import RULES, exit_reason, rank
 else:
+    from lab.selection import mark, position_size
     from portfolio import RULES, exit_reason, rank
 
 log = logging.getLogger(__name__)
@@ -59,7 +61,9 @@ def quote(book, stake):
 
 
 class Journal:
-    def __init__(self, directory):
+    def __init__(self, directory, selector=None):
+        self.selector = selector
+        self.market = selector.market if selector else "crypto"
         directory.mkdir(exist_ok=True, mode=0o700)
         self.path = directory / "opportunities.sqlite"
         with closing(sqlite3.connect(self.path)) as db:
@@ -79,7 +83,9 @@ class Journal:
                 CREATE INDEX IF NOT EXISTS active ON opportunities(exit_at, entry_ask);
             """)
 
-    def scan(self, stamp, rows, signals, risk, orderbook, stake, fee):
+    def scan(
+        self, stamp, rows, signals, risk, orderbook, stake, fee, restrictions=None
+    ):
         with closing(sqlite3.connect(self.path)) as db, db:
             db.row_factory = sqlite3.Row
             if db.execute("SELECT 1 FROM scans WHERE stamp=?", (stamp,)).fetchone():
@@ -92,7 +98,7 @@ class Journal:
             sample = sorted(rows)[stamp // 300 % len(rows)]
             pairs = {sample} | {s.pair for s in signals} | {o["pair"] for o in active}
             books = {}
-            blocked = {}
+            blocked = dict(restrictions or {})
             for pair in sorted(pairs):
                 try:
                     q = books[pair] = quote(orderbook(pair, 10), stake)
@@ -114,7 +120,7 @@ class Journal:
 
             db.execute(
                 "INSERT INTO scans VALUES (?, ?, ?, ?, ?)",
-                (stamp, len(rows), len(signals), risk[1], risk[3]),
+                (stamp, len(rows), len(signals), risk[1], int(bool(risk[3]))),
             )
             db.executemany(
                 "INSERT INTO books VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -122,11 +128,33 @@ class Journal:
             )
             for o in active:
                 if o["pair"] in books:
-                    self._mark(db, o, rows.get(o["pair"]), books[o["pair"]], stamp)
+                    if o["strategy"] in RULES:
+                        self._mark(db, o, rows.get(o["pair"]), books[o["pair"]], stamp)
+                    else:
+                        mark(
+                            db,
+                            o,
+                            rows.get(o["pair"]),
+                            books[o["pair"]],
+                            stamp,
+                            self.market,
+                        )
 
-            decisions = rank(signals, *risk, blocked)
+            decisions = (
+                self.selector.choose(db, stamp, rows, signals, risk, blocked, books)
+                if self.selector
+                else rank(signals, *risk, blocked)
+            )
             for s, reason in decisions.items():
                 q = books.get(s.pair)
+                amount = position_size(self.market, stake, q)
+                if not amount or reason in (
+                    "stale_data",
+                    "session_closed",
+                    "insufficient_depth",
+                    "book_unavailable",
+                ):
+                    q = None
                 db.execute(
                     """
                     INSERT INTO opportunities
@@ -140,7 +168,7 @@ class Journal:
                         s.name,
                         s.score,
                         reason,
-                        stake,
+                        amount,
                         fee,
                         q.observed if q else None,
                         q.ask if q else None,

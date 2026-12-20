@@ -1,0 +1,5 @@
+period,benchmark,first_open,last_close,price_pct,cash_pct
+walk,BTC/USDT,73630.21000,59612.76000,-19.03763,0
+holdout,BTC/USDT,59612.77000,47076.66000,-21.02924,0
+walk,Nifty 50,23654.50000,25971.55000,9.79539,0
+holdout,Nifty 50,26032.95000,25808.10000,-0.86371,0

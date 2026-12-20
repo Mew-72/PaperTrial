@@ -108,6 +108,14 @@ class MultiSignal(Channel):
             frozen,
         )
 
+    def _signals(self, stamp, rows):
+        return [
+            Signal(pair, name, stamp, float(row[name]))
+            for pair, row in rows.items()
+            for name in RULES
+            if row[name] > 0
+        ]
+
     def analyze(self, pairs):
         # Freqtrade calls analysis even when paused or out of slots, before trying
         # entries in whitelist order. Publish only a fully recorded batch.
@@ -133,12 +141,7 @@ class MultiSignal(Channel):
                     "Missing fresh candles for %s", sorted(set(pairs) - rows.keys())
                 )
             self.waiting_since.clear()
-            signals = [
-                Signal(pair, name, stamp, float(row[name]))
-                for pair, row in rows.items()
-                for name in RULES
-                if row[name] > 0
-            ]
+            signals = self._signals(stamp, rows)
             self.allowed = self.journal.scan(
                 stamp,
                 rows,
@@ -192,7 +195,7 @@ class MultiSignal(Channel):
             if used >= DAILY_LIMIT:
                 reason = "daily_limit"
             elif frozen:
-                reason = "loss_freeze"
+                reason = frozen if isinstance(frozen, str) else "loss_freeze"
             elif pair in held or len(held) >= slots:
                 reason = "wallet_full"
             elif not super().confirm_trade_entry(pair, **kwargs):

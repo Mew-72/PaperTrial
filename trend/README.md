@@ -1,47 +1,90 @@
-# PaperTrial with Freqtrade
+# Adaptive paper trading
 
-The launcher runs **MultiSignal** with live Binance spot data and simulated money. It uses a separate account from the Coinbase worker. No exchange key is needed. **All six combined wallet replays triggered the loss freeze.** There is no evidence of a reliable monthly profit. Keep this paper-only.
+`bash trend/paper.sh` runs Freqtrade on Binance spot and, with an Upstox token, a second cash-equity simulator. Each uses ₹5,000 of **separate simulated capital**. Running both simulates ₹10,000 in total. There is no transfer between wallets, no leverage and no real order option.
 
-## Start in a Codespace
+**Evidence is weak.** The automatic selection took zero trades on the December holdout. The unfiltered crypto and equity portfolios lost ₹255.93 and ₹254.27. The later crypto model passed a short verification window at the baseline cost but failed the higher-cost test. See the [research report](research/README.md) before interpreting results. No return or trade frequency is promised.
 
-Use the branch containing this directory. The Python 3.12 dev container runs setup and tests on creation. For an existing Codespace, stop the old worker, update the branch, then run these commands from the repository root.
+## Upgrade from research/spot-trend
 
-```sh
+Stop the running worker with Ctrl+C and back up the **whole** ignored `trend/runtime/` directory while stopped. Keep the same checkout so the wallet, fills and old open trades survive. Run from the repository root.
+
+```bash
+git fetch origin
+git switch feature/adaptive-paper-bot
 git pull --ff-only
 bash .devcontainer/setup.sh
 bash trend/paper.sh --check
 bash trend/paper.sh
 ```
 
-The launcher uses Bash and Linux `flock`. A second launch in the same checkout exits with code 75 while the first process holds the lock. Stopping the worker or suspending the Codespace interrupts stop monitoring. Use Ctrl-C for a clean shutdown and the same command to resume. Codespaces can suspend when idle.
+Use `--no-telegram` on both launcher commands to run without Telegram. The check reads the chat configuration, live Binance prices, order book, currency reference or saved wallet, model files and optionally NSE status. It does not send chat messages or make AI calls. The Linux launcher uses a lock. Exit 75 means another worker owns it. A Codespace suspension stops all monitoring, stops, exits and alerts. After restart, the process resumes from the saved ledgers and checks fresh quotes. It cannot reconstruct live fills during downtime.
 
-### Native Telegram controls
+### Credentials and cost
 
-1. Set `TG_TOKEN` and `TG_CHAT` in Codespaces secrets or in an ignored `.env`. Use one `KEY=value` per line. The launcher reads the environment first, then the repository root, then `trend/.env`. It also accepts `FREQTRADE__TELEGRAM__TOKEN` and `FREQTRADE__TELEGRAM__CHAT_ID`. Restart the Codespace if newly configured secrets aren't visible. Keep tokens out of Git and chat.
-2. Send `/start` privately to the bot. Use your positive numeric chat ID. Stop any other poller using that token, including the original basket worker, or use a separate token. An active webhook blocks launch.
-3. Run `--check` before starting. It validates the bot, private chat, 20 market tickers, one CCXT order book and the budget without consuming updates, sending a message or opening a position. A successful check cannot detect a competing poller. A Binance restriction in the host region may prevent market access.
-4. Look for the dry-run notice and a `RUNNING` heartbeat. The [native Telegram integration](https://www.freqtrade.io/en/stable/telegram-usage/) sends startup and order notices, including fills. The launcher restricts commands to the configured private chat and user. Use `--no-telegram` explicitly for an isolated test.
+Use Codespaces secrets or one KEY=value per line in a private, ignored .env. Existing environment variables have priority over the root file and then trend/.env. Restart the worker after changes. Never commit a token or put it in chat.
 
-| Command | Action |
+| Setting | Purpose |
 | --- | --- |
-| `/health` | Check the worker heartbeat |
-| `/status`, `/balance` | Inspect open trades and simulated balances |
-| `/profit`, `/daily`, `/monthly`, `/performance` | Review results in the current database |
-| `/pause`, `/start` | Pause new entries while managing exits, or resume trading |
-| `/help` | Show the installed version's commands |
+| TG_TOKEN, TG_CHAT | Dedicated BotFather token and your positive numeric private chat ID. Message the bot privately with /start. Only one process may poll that token. |
+| UPSTOX_TOKEN | Enables read-only NSE data. Supply a fresh token if it expires. Leave unset for Binance alone. No Binance credentials are required. |
+| PAPER_NEWS | Defaults to 0. Set to 1 to opt in to potentially billable background calls. |
+| OPENAI_API_KEY, OPENAI_MODEL | Enables [Responses web search](https://developers.openai.com/api/docs/guides/tools-web-search) when opted in. The default model is gpt-6.3-astra. Use a model supporting web search and structured output. |
+| GEMINI_API_KEY | Enables [Gemini Decision 2](https://ai.google.dev/api/decisions/create-decision) on public news events found by the search. Requires access to that beta model. |
 
-### One ₹5,000 wallet
+One combined search runs at most every four hours across enabled public symbols. The worker asks for serious incidents, trading interruptions, regulatory actions and other material developments. It accepts recent timestamped events with HTTPS links listed by the search tool. Gemini assesses risk and support for up to four events per batch. Neither service receives the Upstox price feed, wallet, journal or broker credentials. The model can miss news, misunderstand an event or report the wrong publication time. A cited URL does not verify the underlying claim.
 
-On first launch the bot converts ₹5,000 to simulated USDT using a recent CoinGecko Tether/INR reference price, with the WazirX USDT/INR ask as fallback. It rejects quotes older than ten minutes. This is a paper conversion, with no INR purchase or ongoing FX revaluation. The rate and slot count persist in `trend/runtime/wallet.json`. Keep it with `trend/runtime/paper.sqlite` across restarts. Deleting a Codespace can erase both. Earlier `small.sqlite` and `basket.db` histories stay separate.
+The shared ceiling is **6 searches and 24 Gemini requests per IST day** including failed attempts. It limits request counts. Provider fees depend on model, tools and tokens. Set account spending controls separately. SQLite stores attempts, model and prompt version, reported token usage, evidence and decisions, including across restarts. There is no provider call on the entry path. A recent high-risk flag or Gemini risk score of at least 0.75 vetoes a new position in the affected symbol or market for six hours from publication. Favorable news cannot authorize a trade. A missing review is visible and leaves the local checks in control. Missing prices or a missing local model block entries.
 
-- Default **four slots**. Each can use up to 24.75% of the initial wallet. At ₹92.26 per USDT, the wallet starts at 54.19 USDT and each order is capped at 13.41 USDT.
-- Optional **one slot**. Use `bash trend/paper.sh --slots 1` on the first launch only. This allows up to 99% in a single position. Concentrated losses can be substantially larger.
-- The bot reserves 1% for costs, rounds stake ceilings down and can reduce the last order to fit available cash. Telegram may show the tradable 99% separately from the total balance. Profits do not increase the stake ceiling. Unused slots stay in cash. No shorting, leverage or forced entries.
-- The bot blocks new entries at a cumulative realized loss of 5% of the initial wallet. A loss of about ₹250 can therefore leave the bot monitoring without buying. Exits stay active. If no trades remain open, this freeze persists on restart. It cannot cap losses from open positions, gaps or fees.
+## How a trade qualifies
 
-### How MultiSignal decides
+The worker scans completed five-minute candles, with 15-minute, one-hour, four-hour and daily context. It watches [20 Binance pairs](multi.json) and [16 NSE stocks](strategies/lab/india.py) across banking, energy, IT, power, consumer goods, metals, defence and pharma. BTC and Nifty 50 provide context. The previous five crypto rules remain observable. Existing trades retain their earlier exits, including the original daily rule.
 
-The worker scans [20 USDT pairs](multi.json) on each completed five-minute candle. It waits up to a minute for late pairs before ranking the fresh ones. The larger timeframes publish an entry only at their own close. Daily candles close at 05:30 IST. All five rules can signal on any watched pair.
+1. The [16 short-horizon rules](strategies/lab/rules.py) cover momentum, pullbacks, breakouts, compression, trend, failed lows, rebound, relative strength and opening ranges. Indicators use only completed candles. Gaps, invalid prices, weak depth, a spread above 10 basis points and entries older than 90 seconds are rejected.
+2. Two local LightGBM models per market estimate net percentage return and a win score. Candidates need a positive net estimate and a score of at least 0.32. Scores are experimental and uncalibrated. Rules must pass both the rule and constrained-wallet checks in the [verification protocol](research/README.md).
+3. After the vetoes, rank by predicted net return. Choose at most one new position per symbol and recheck limits. Binance uses Freqtrade's fresh order-book pricing. Upstox fetches a second depth snapshot and requires enough whole shares at the best ask. A paper order can still fail to fill.
+4. A background task checks for a new IST week at startup and every 30 minutes. Early reviews can demote a failing rule. With 49 days of completed observations the worker can recheck eligibility. After 56 days it attempts a rolling refit with at least 300 labeled training examples and both outcomes. Incomplete histories can delay promotion. Models older than 56 days cannot open trades. The journal records review activity and stores updated models in the ignored runtime directory. Keep the worker running to collect forward data.
+
+| Per-wallet setting | Binance | Upstox |
+| --- | --- | --- |
+| Initial amount | ₹5,000 in paper USDT at initial saved FX | ₹5,000 cash |
+| Positions | Four by default, each up to 24.75% of initial capital | Two positions, up to ₹2,100 each, whole shares |
+| Scheduled holding time | 3 to 72 hours by rule, earlier stops and targets | Same day, first entry at 09:20 IST, last before 14:40, close from 15:10 |
+| Stop and target from entry | −1.5% and +3.2% | −0.6% and +1.3% |
+| Cost model | 0.15% each side including 0.05% allowance | Estimated [Upstox charges](https://upstox.com/brokerage-charges/) and 0.05% allowance each side |
+
+The Binance budget uses a recent CoinGecko USDT/INR reference, with a WazirX ask fallback. The conversion and slot count persist in wallet.json. The optional first-run `--slots 1` limits concurrency to one and keeps the same per-position ceiling. Freqtrade's initial safety stop can display 10% before it applies the tighter custom stop. The NSE worker checks the exchange session, quotes and whole-share depth. If it misses the scheduled exit it retries in an open session and estimates delivery charges for an overnight position. Outages, gaps, polling and liquidity can extend holds and increase losses.
+
+**Each wallet** permits four filled entries per IST day, pauses new entries at ₹100 of realized net daily loss until midnight, and freezes new entries after ₹250 of cumulative realized net loss. These limits remain triggered through a later recovery and restart. They cannot cap losses on existing positions. Scans, shadow trades and exits continue. Taxes on profits, crypto GST, TDS and conversion costs are excluded.
+
+## Telegram and logs
+
+Freqtrade is the only Telegram poller. The private chat receives its Binance notices, NSE paper fills and a combined report for the previous India day from 00:05 IST. When offline, the next startup can catch up the most recent day. Delivery requires network access. Use /desk to see the additional controls.
+
+| Command | What it shows or does |
+| --- | --- |
+| /report, /positions, /nse | Both ledgers, holdings or the stock account |
+| /recent, /why BTC, /why 1 | Recent decisions or the rationale for a symbol or fill ID. IDs are local to each wallet. |
+| /rejected, /leaderboard, /models | Skipped wins and losses, 35-day shadow averages, model checks and eligibility |
+| /news, /costs | Public evidence, usage counts and trading-cost estimates |
+| /pause, /resume or /start | Pause both entry paths or resume within the risk limits |
+| /health, /status, /balance, /profit, /daily, /monthly | Native Binance controls |
+| /stop | Stops Freqtrade including crypto exits and pauses stock entries. Use /pause for monitoring. |
+
+The local commands below use only the Python standard library. They also work after shutdown.
+
+```bash
+python3 trend/desk.py report
+python3 trend/desk.py why BTC
+python3 trend/desk.py models
+python3 trend/desk.py leaderboard
+python3 trend/report.py --today --recent 10
+```
+
+The last command is the detailed Binance journal. Paper fills in `paper.sqlite` and stock positions in `nse/opportunities.sqlite` are authoritative. The two opportunity databases store scans, order books, signals, features, model scores, vetoes, reasons and hypothetical exits. The inherited column `net_usdt` is in the local quote currency, INR in the NSE database. Shadows can overlap and never spend the wallet. They enter at observed asks and sample bids and completed bars for stops, targets and excursions. Screening excludes unpriced or interrupted outcomes from training. Model comparisons are overlapping subsets, so sums are unsuitable as wallet returns or proof that AI helped. The same reporting code powers Telegram and the local desk.
+
+## Earlier MultiSignal experiment
+
+These rules remain as shadow signals and manage legacy positions. The historical MultiSignal worker ranked by volume.
 
 | Rule | Interval | Entry | Exit | Price stop |
 | --- | --- | --- | --- | --- |
@@ -50,28 +93,6 @@ The worker scans [20 USDT pairs](multi.json) on each completed five-minute candl
 | Momentum | 1 hour | Six-hour gain crosses 2% with a rising price structure and volume above 1.5× normal | Below the 20-bar average, negative momentum or 24 hours | 3% |
 | Mean reversion | 15 minutes | Recover the lower two-standard-deviation band above the 100-bar average | Reach the mean, lose the trend or 4 hours | 2% |
 | Breakout | 5 minutes | Up candle above the previous 24 highs and 100-bar average on at least twice normal volume | Below 10 prior closes or 2 hours | 1.5% |
-
-The [rules](strategies/portfolio.py) use the preceding 20 candles for normal volume. The worker ranks simultaneous signals by relative volume, a heuristic without a proven edge. Only one position per coin is allowed. Missing books, insufficient depth in the top ten levels or a spread over 10 basis points block entries. The worker never forces a trade.
-
-**Four new paper entries per India calendar day** across all strategies is a separate limit from the wallet slots. Buying uses a place even if the position closes immediately. Pending entries reserve capacity. At midnight IST the daily allowance resets. An existing position still uses a wallet slot. The worker reads fills from Freqtrade on restart and checks the allowance again before each order. Exits and monitoring continue after the daily cap and during a realized loss freeze.
-
-The cost model charges **0.15% per side** on new trades, combining a 0.10% fee assumption and a 0.05% slippage allowance. Break-even is about 0.30% before any spread. Freqtrade's simulated market orders can also incur spread and depth costs. This is a conservative model. Actual fees depend on the account and pair. The 0.65% stress scenario is for research. Taxes, GST, TDS and INR conversion costs are excluded.
-
-### Inspect the opportunity journal
-
-Run these from another terminal at the repository root while the worker runs or after it stops.
-
-```sh
-python3 trend/report.py --today --recent 10
-python3 trend/report.py
-```
-
-The report separates actual dry-run fills from skipped opportunities. It shows today's filled entries, the last scan, open and closed counts, win rates, average net USDT per closed trade and skipped reasons. The daily view selects signals by India date. Use `--recent 10` to see each of the last ten decisions and its net outcome once closed. Telegram tracks the Freqtrade wallet. The local report adds shadow outcomes.
-
-- Back up **all of `trend/runtime/`** after a clean shutdown. The existing wallet and Freqtrade history stay in place. Untagged QuietBreakout positions retain the daily exit and 10% stop. Existing historical trades keep their recorded costs. Their realized profit or loss still affects the wallet.
-- `opportunities.sqlite` stores each scan, sampled books and a unique record per coin, rule and close time. It records skipped signals even with no available slots, after four entries or during a freeze. Freqtrade fills in `paper.sqlite` determine which records count as paper trades. A selected signal without a fill is shown as pending until the candle expires.
-- Shadow trades use independent stakes at the observed ask and later bid, with both modeled fees. They never change the wallet. The worker samples at five-minute scans and applies each rule's exit, timeout and price stop. A full candle low through the stop uses the worse of the stop and current bid. The entry candle can include prices from before the entry, so its low is ignored. Gaps in monitoring can miss exits. Unpriced signals remain visible and do not enter the win rate. Shadow trades can overlap and their gains cannot be added to portfolio returns.
-- Each scan samples a rotating pair plus candidates and active simulations. The report shows average spread, estimated market impact at the stake ceiling and the difference between the signal ask and simulated buy fill. These are measurements from public books and dry-run fills. Real execution can differ.
 
 ### Combined strategy results
 

@@ -1,6 +1,10 @@
 # PaperTrial
 
-See [the Freqtrade paper wallet](trend/README.md) for five timeframes, 20 Binance spot pairs, a shared ₹5,000 simulated budget, native Telegram controls and the opportunity journal. **All six combined wallet backtests lost money.** This is a paper experiment. The Coinbase worker below keeps its own database and rules.
+Start with [Adaptive paper trading](trend/README.md) for live Binance spot and Upstox cash equities, separate ₹5,000 paper wallets, background news checks and private Telegram reports. Read the [validation results](trend/research/README.md) before interpreting any paper profit. The December holdout generated zero qualifying trades. Use only simulated capital.
+
+## Earlier Coinbase and standalone workers
+
+The following commands use separate rules and databases. Do not run a second Telegram poller with the same token.
 
 ## Codespaces and Telegram
 
@@ -24,7 +28,7 @@ First edit sets TG_TOKEN. Second edit sets TG_CHAT to your own numeric ID from -
 
 The menu registers automatically. /status shows equity and recent feed activity. /positions lists holdings. /recent lists events. /pause blocks entries and keeps exits running. /resume re-enables entries. /help lists commands. Pause persists in basket.db. Commands older than two minutes cannot change pause state. Alerts are best effort. Telegram works only while the worker runs.
 
-## Shared crypto portfolio (recommended for the small account trial)
+## Earlier shared crypto portfolio
 
 From your existing clone on Windows, run
 

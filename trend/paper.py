@@ -21,13 +21,22 @@ TOKEN_KEYS = ("TG_TOKEN", "FREQTRADE__TELEGRAM__TOKEN", "TELEGRAM_BOT_TOKEN")
 CHAT_KEYS = ("TG_CHAT", "FREQTRADE__TELEGRAM__CHAT_ID", "TELEGRAM_CHAT_ID")
 
 
+EXTRA_KEYS = (
+    "UPSTOX_TOKEN",
+    "PAPER_NEWS",
+    "OPENAI_API_KEY",
+    "OPENAI_MODEL",
+    "GEMINI_API_KEY",
+)
+
+
 def read_env(path):
     # The repo uses one KEY=value per line. Never execute the contents of .env.
     values = {}
     if path.is_file():
         for line in path.read_text(encoding="utf-8-sig").splitlines():
             key, _, value = line.strip().removeprefix("export ").partition("=")
-            if key.strip() in TOKEN_KEYS + CHAT_KEYS:
+            if key.strip() in TOKEN_KEYS + CHAT_KEYS + EXTRA_KEYS:
                 values[key.strip()] = value.strip().strip("\"'")
     return values
 
@@ -237,30 +246,58 @@ def main():
         STATE.mkdir(mode=0o700, exist_ok=True)
     amount, slots = wallet(STATE, args.slots, args.check)
     env = native_env(os.environ, amount, slots, credentials)
+    for source in (read_env(ROOT.parent / ".env"), read_env(ROOT / ".env")):
+        for key in EXTRA_KEYS:
+            if source.get(key):
+                env.setdefault(key, source[key])
+    # The old one-slot setting still limits concurrency. Keep position risk
+    # consistent with the 4-slot research regardless of the chosen count.
+    if slots == 1:
+        env["FREQTRADE__STAKE_AMOUNT"] = allocation(amount, 4)[
+            "FREQTRADE__STAKE_AMOUNT"
+        ]
     print(
-        f"MultiSignal: {slots} slot(s), up to {env['FREQTRADE__STAKE_AMOUNT']} USDT each. Paper only.",
+        f"Adaptive: {slots} slot(s), up to {env['FREQTRADE__STAKE_AMOUNT']} USDT each. Paper only."
+    )
+    print(
+        "NSE: separate INR 5000 wallet."
+        if env.get("UPSTOX_TOKEN")
+        else "NSE disabled (UPSTOX_TOKEN missing)."
+    )
+    paid = env.get("PAPER_NEWS") == "1" and env.get("OPENAI_API_KEY")
+    print(
+        "News searches enabled. Gemini "
+        + ("enabled." if env.get("GEMINI_API_KEY") else "disabled.")
+        if paid
+        else "Paid news off. Local checks continue.",
         flush=True,
     )
-    if not args.check:
-        os.execvpe(
-            "freqtrade",
-            [
-                "freqtrade",
-                "trade",
-                "--dry-run",
-                "--userdir",
-                ".",
-                "-c",
-                "config.json",
-                "-c",
-                "multi.json",
-                "--strategy",
-                "MultiSignal",
-                "--db-url",
-                "sqlite:///runtime/paper.sqlite",
-            ],
-            env,
-        )
+    if args.check:
+        from strategies.lab.models import Ensemble
+        from strategies.lab.selection import MAX_AGE, current_path
+
+        for market, base in (("crypto", STATE), ("nse", STATE / "nse")):
+            model = Ensemble.load(current_path(base, market), market, time.time())
+            print(
+                market,
+                "eligible rules:",
+                [
+                    k
+                    for k, v in model.card.items()
+                    if v["pass"]
+                    and model.ready
+                    and time.time() - model.cutoff <= MAX_AGE
+                ],
+            )
+        if env.get("UPSTOX_TOKEN"):
+            from strategies.lab.india import get
+
+            print(
+                "NSE market status",
+                get("v2/market/status/NSE", env["UPSTOX_TOKEN"])["status"],
+            )
+    else:
+        os.execve(sys.executable, [sys.executable, "worker.py"], env)
 
 
 if __name__ == "__main__":

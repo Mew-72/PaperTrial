@@ -12,4 +12,4 @@ uv pip check
 python -m unittest
 cd trend
 python -m unittest
-echo 'PaperTrial tests passed. From the repository root, run bash trend/paper.sh to start MultiSignal.'
+echo 'PaperTrial tests passed. From the repository root, run bash trend/paper.sh to start Adaptive.'

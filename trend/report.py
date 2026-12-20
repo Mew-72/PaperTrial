@@ -138,5 +138,5 @@ if __name__ == "__main__":
         report(STATE, args.today, args.recent)
     except sqlite3.Error as exc:
         raise SystemExit(
-            f"Cannot read the two journals. Check that MultiSignal has started. {exc}"
+            f"Cannot read the two journals. Check that the paper worker has started. {exc}"
         ) from None

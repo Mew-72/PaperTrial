@@ -266,7 +266,7 @@ def main():
     )
     paid = env.get("PAPER_NEWS") == "1" and env.get("OPENAI_API_KEY")
     print(
-        "News searches enabled. Gemini "
+        "News scheduled for 09:05 and 12:30 IST. Gemini "
         + ("enabled." if env.get("GEMINI_API_KEY") else "disabled.")
         if paid
         else "Paid news off. Local checks continue.",

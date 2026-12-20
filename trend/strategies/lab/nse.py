@@ -65,7 +65,10 @@ def books(token, symbols):
 
 
 def positions(db):
-    return list(db.execute("SELECT * FROM positions WHERE closed IS NULL"))
+    return list(
+        db.execute("""SELECT p.*, EXISTS(SELECT 1 FROM decisions d WHERE d.pair=p.pair
+        AND d.tag=p.tag AND d.version LIKE 'short-v1-%') AS legacy FROM positions p WHERE closed IS NULL""")
+    )
 
 
 def balance(db, now):
@@ -128,7 +131,6 @@ class Equities:
                 and 0 <= epoch - int(tag.partition("@")[2]) <= 90
                 and book
                 and -1 <= epoch - book["timestamp"] <= 10
-                and not self.selector.veto(pair, int(epoch))
             ):
                 ask, depth_size = book["asks"][0]
                 qty = int(min(STOCK_STAKE, cash * 0.99) / ask)
@@ -137,6 +139,10 @@ class Equities:
                     and qty <= depth_size
                     and quote(book, qty * ask).spread_bps <= 10
                 ):
+                    reason = self.selector.recheck(
+                        db, pair, tag, int(epoch), ask, qty * ask, 0
+                    )
+                if reason is None:
                     db.execute(
                         "INSERT INTO positions(pair,tag,qty,opened,entry) VALUES(?,?,?,?,?)",
                         (pair, tag, qty, epoch, ask),
@@ -165,6 +171,7 @@ class Equities:
                     bid,
                     now.timestamp() - p["opened"],
                     now.timestamp(),
+                    legacy=bool(p["legacy"]),
                 )
                 if not why or qty < p["qty"]:
                     continue

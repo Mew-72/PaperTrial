@@ -114,9 +114,9 @@ if __name__ == "__main__":
         if datetime.now(UTC).timestamp() < END:
             raise SystemExit("Dataset is not yet complete")
         for market in ("crypto", "nse"):
-            model = Ensemble.fit(
-                market, pd.read_feather(CACHE / f"{market}.feather"), END
-            )
+            events=pd.read_feather(CACHE / f"{market}.feather")
+            model=Ensemble.fit(market,events,END)
+            model.seed(events)
             model.save(ARTIFACTS / f"{market}.json")
             print(market, model.card, model.wallet)
     else:

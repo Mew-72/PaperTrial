@@ -141,7 +141,9 @@ class Journal:
                         )
 
             decisions = (
-                self.selector.choose(db, stamp, rows, signals, risk, blocked, books)
+                self.selector.choose(
+                    db, stamp, rows, signals, risk, blocked, books, stake, fee
+                )
                 if self.selector
                 else rank(signals, *risk, blocked)
             )

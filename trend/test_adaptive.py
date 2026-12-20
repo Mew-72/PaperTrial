@@ -417,6 +417,8 @@ def search_reply(high=False):
         "url": URL,
         "symbol": PAIR,
         "summary": "Public news",
+        "impact": "Higher costs could weigh on margins.",
+        "direction": "down",
         "published_utc": (NOW - timedelta(minutes=5)).isoformat(),
         "high_risk": high,
     }
@@ -445,7 +447,13 @@ class News(Temp):
         self.keys = {"OPENAI_API_KEY": "secret1", "GEMINI_API_KEY": "secret2"}
 
     def test_gemini_veto_survives_restart_and_expires(self):
-        decision = {"answers": {"danger": {"noul": 0.9}, "support": {"noul": 0.1}}}
+        decision = {
+            "answers": {
+                "danger": {"noul": 0.9},
+                "support": {"noul": 0.1},
+                "against": {"noul": 0.8},
+            }
+        }
         with (
             patch("time.time", return_value=T),
             patch(
@@ -483,7 +491,7 @@ class News(Temp):
 
     def test_daily_attempt_budget_persists_and_rolls_over(self):
         with patch("strategies.lab.intel.post", side_effect=TimeoutError()) as api:
-            for vendor, limit in (("openai", 6), ("gemini", 24)):
+            for vendor, limit in (("openai", 2), ("gemini", 24)):
                 for _ in range(limit):
                     with self.assertRaises(TimeoutError):
                         self.intel.call(vendor, "model", T, {}, {})
@@ -497,7 +505,7 @@ class News(Temp):
                         {},
                         {},
                     )
-            self.assertEqual(api.call_count, 32)
+            self.assertEqual(api.call_count, 28)
 
     def test_reject_uncited_future_stale(self):
         obj = search_reply()
@@ -585,7 +593,7 @@ class RegressionChecks(Temp):
                     (start, key, PAIR, 100.3 + result, start + 1800, result / 10),
                 )
                 db.execute(
-                    "INSERT INTO decisions(tag,pair,features,gap) VALUES(?,?,?,?)",
+                    "INSERT INTO decisions(tag,pair,features,gap,version) VALUES(?,?,?,?,'net3-v2-1')",
                     (key, PAIR, json.dumps(features), int(i == 0)),
                 )
         weekly(self.root, "crypto", cutoff)

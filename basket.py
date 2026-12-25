@@ -8,9 +8,27 @@ import threading
 import time
 
 from control import Control
-from bot import TOKEN, CHAT, DAYS, FEE, ROOT, fetch
+from bot import TOKEN, CHAT, DAYS, FEE, ROOT, fetch, valid_book, valid_closes
 
 PAIRS = ["BTC-USD", "ETH-USD", "SOL-USD", "DOGE-USD"]
+
+
+def breakout(rows, end):
+    prices = {}
+    for row in rows:
+        stamp = row[0]
+        if end - 1200 <= stamp <= end:
+            if stamp in prices:
+                raise ValueError("Duplicate candle")
+            prices[stamp] = float(row[4])
+    try:
+        closes = [prices[end-i*60] for i in range(20, -1, -1)]
+    except KeyError as exc:
+        missing = dt.datetime.fromtimestamp(exc.args[0], dt.timezone.utc)
+        raise ValueError(f"Missing candle at {missing.isoformat()}") from None
+    if not valid_closes(closes):
+        raise ValueError("Invalid candle")
+    return closes[-1] > max(closes[:-1])
 
 
 def scans(results):
@@ -22,11 +40,10 @@ def scans(results):
                 try:
                     url = ROOT.replace("BTC-USD", symbol)
                     rows = fetch(url + f"candles?granularity=60&start={end-1260}&end={end+60}")
-                    prices = {r[0]: float(r[4]) for r in rows}
-                    closes = [prices[end-i*60] for i in range(20, -1, -1)]
-                    results.put((symbol, end, closes[-1] > max(closes[:-1]), time.time()))
-                except (KeyError, IndexError, ValueError, TypeError, OSError) as exc:
-                    print(symbol, "skipped scan", type(exc).__name__, flush=True)
+                    results.put((symbol, end, breakout(rows, end), time.time()))
+                except (KeyError, IndexError, ValueError, TypeError, OSError, OverflowError) as exc:
+                    print(symbol, "skipped scan", str(exc) if isinstance(exc, ValueError)
+                          else type(exc).__name__, flush=True)
             previous = end
         time.sleep(2)
 
@@ -37,7 +54,7 @@ def fresh():
 
 def process(state, symbol, tick, signals, now):
     t, bid, ask, size_b, size_a = tick
-    if not (-.5 <= now-t <= 3 and 0 < bid < ask and min(size_b, size_a) > 0):
+    if not (-.5 <= now-t <= 3 and valid_book(bid, ask, size_b, size_a)):
         return []
     if state["start"] is None:
         state["start"] = t
@@ -87,6 +104,14 @@ def process(state, symbol, tick, signals, now):
     return events
 
 
+def missing_feeds(last, signals, now):
+    return [
+        pair for pair in PAIRS
+        if pair not in last or now - last[pair] > 15
+        or pair not in signals or not 0 <= now - signals[pair][0] - 60 < 60
+    ]
+
+
 def main():
     from websockets.sync.client import connect
     from websockets.exceptions import WebSocketException
@@ -122,12 +147,13 @@ def main():
                     now = time.time()
                     if msg["type"] == "error":
                         raise ValueError(msg.get("message"))
-                    if check and now-started > 45:
-                        raise TimeoutError("Missing markets")
                     while not results.empty():
                         name, end, flag, created = results.get()
                         signals[name] = (end, flag, created)
                         print(name, end, "breakout" if flag else "wait", flush=True)
+                    if check and now-started > 45:
+                        missing = ", ".join(missing_feeds(last, signals, now))
+                        raise SystemExit(f"Missing fresh quotes or completed candles for {missing}")
                     if msg["type"] != "ticker":
                         continue
                     name = msg["product_id"]
@@ -135,9 +161,11 @@ def main():
                     tick = (t, *(float(msg[k]) for k in ("best_bid","best_ask","best_bid_size","best_ask_size")))
                     if name not in PAIRS or t <= last.get(name, 0) or not -.5 <= now-t <= 3:
                         continue
+                    if not valid_book(*tick[1:]):
+                        continue
                     last[name], bids[name] = t, tick[1]
                     if check:
-                        if len(last) == len(signals) == len(PAIRS):
+                        if not missing_feeds(last, signals, now):
                             print("Live quotes and candle scans verified", bids)
                             return
                         continue

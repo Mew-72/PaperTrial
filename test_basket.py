@@ -56,3 +56,21 @@ class Basket(unittest.TestCase):
         self.assertIn("paused",call(chat,"/status"))
         call(chat,"/resume")
         self.assertFalse(self.s["paused"])
+
+    def test_missing_duplicate_and_unfinished_candles(self):
+        rows = [[i*60, 0, 0, 0, 100] for i in range(22)]
+        rows[-1][4] = 101
+        self.assertFalse(basket.breakout(rows, 1200))
+        self.assertTrue(basket.breakout(rows, 1260))
+        with self.assertRaisesRegex(ValueError, "Duplicate"):
+            basket.breakout(rows + [rows[2]], 1200)
+        with self.assertRaisesRegex(ValueError, "Missing candle"):
+            basket.breakout(rows[1:], 1200)
+
+    def test_feed_check_requires_recent_data_for_all_markets(self):
+        signals = dict.fromkeys(basket.PAIRS, (120, True, 180))
+        last = dict.fromkeys(basket.PAIRS, 180)
+        self.assertFalse(basket.missing_feeds(last, signals, 181))
+        signals["BTC-USD"] = (60, True, 120)
+        last["DOGE-USD"] = 100
+        self.assertEqual(basket.missing_feeds(last, signals, 181), ["BTC-USD", "DOGE-USD"])

@@ -4,7 +4,7 @@ import json
 import sqlite3
 from contextlib import closing
 from datetime import timedelta
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from freqtrade.enums import RunMode
 
@@ -133,6 +133,20 @@ class ScheduledNews(Temp):
         self.assertEqual(len(events), 1)
         self.assertTrue(events[0][4])
 
+    def test_malformed_response_does_not_clear_news(self):
+        intel = Intel(self.root)
+        with (
+            patch("time.time", return_value=T),
+            patch("strategies.lab.intel.post", return_value=[]),
+            self.assertRaises(ValueError),
+        ):
+            intel.refresh(["ITC"], ENV, T)
+        self.assertNotIn("ITC", intel.snapshot("nse", T))
+        with closing(sqlite3.connect(intel.path)) as db:
+            self.assertEqual(
+                db.execute("SELECT status FROM requests").fetchone()[0], "error"
+            )
+
     def test_late_review_and_as_of_visibility(self):
         intel = Intel(self.root)
         with (
@@ -143,6 +157,7 @@ class ScheduledNews(Temp):
             ),
         ):
             intel.refresh(["ITC"], ENV, T)
+        self.assertNotIn("ITC", intel.snapshot("nse", T))
         self.assertEqual(
             intel.snapshot("nse", T + 4)["ITC"]["status"], "gemini_missing"
         )
@@ -226,7 +241,8 @@ class RiskDecisions(Temp):
                 "news_headwind",
             )
 
-    def test_crypto_rechecks_fee_at_order_and_logs_both_plans(self):
+    @patch("time.time", return_value=T)
+    def test_crypto_rechecks_fee_at_order_and_logs_both_plans(self, clock):
         self.root = self.root / "runtime"
         sel = Selector(self.root, "crypto")
         choices = self.scan(sel)
@@ -237,10 +253,13 @@ class RiskDecisions(Temp):
                 "trading_mode": "spot",
                 "user_data_dir": self.root.parent,
                 "fee": 0.0065,
+                "stake_amount": 12,
             }
         )
         strategy.bot_start()
         strategy.allowed = choices
+        strategy.dp = Mock()
+        strategy.dp.orderbook.return_value = quote()
         self.assertFalse(
             strategy.confirm_trade_entry(
                 PAIR,

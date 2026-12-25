@@ -30,6 +30,8 @@ class Quote(NamedTuple):
 
 def impact(levels, quantity, side):
     """Depth-weighted price movement from the best quote in basis points."""
+    if not 0 < quantity < math.inf:
+        return None
     left = quantity
     value = 0
     for price, size, *_ in levels:
@@ -45,18 +47,30 @@ def impact(levels, quantity, side):
     return None
 
 
-def quote(book, stake):
+def quote(book, stake, *, whole=False, quantity=None, now=None):
     bids, asks = book["bids"], book["asks"]
     bid, ask = bids[0][0], asks[0][0]
-    if not 0 < bid <= ask < math.inf:
+    if not 0 < bid < ask < math.inf or not 0 < stake < math.inf:
         raise ValueError("Invalid order book")
+    now = time.time() if now is None else now
+    stamp = book.get("timestamp")
+    if stamp is not None:
+        # CCXT supplies milliseconds when available. Upstox depth uses seconds.
+        stamp = float(stamp)
+        if stamp > 1e11:
+            stamp /= 1000
+        if not -1 <= now - stamp <= (10 if whole else 20):
+            raise ValueError("Stale book")
+    if quantity is None:
+        quantity = int(stake / ask) if whole else stake / ask
+    # Selling the same units we bought must fit the bids as well.
     return Quote(
-        time.time(),
+        now,
         bid,
         ask,
         20000 * (ask - bid) / (ask + bid),
-        impact(asks, stake / ask, 1),
-        impact(bids, stake / bid, -1),
+        impact(asks, quantity, 1),
+        impact(bids, quantity, -1),
     )
 
 
@@ -98,10 +112,13 @@ class Journal:
             sample = sorted(rows)[stamp // 300 % len(rows)]
             pairs = {sample} | {s.pair for s in signals} | {o["pair"] for o in active}
             books = {}
+            bid_sizes = {}
             blocked = dict(restrictions or {})
             for pair in sorted(pairs):
                 try:
-                    q = books[pair] = quote(orderbook(pair, 10), stake)
+                    book = orderbook(pair, 10)
+                    q = books[pair] = quote(book, stake, whole=self.market == "nse")
+                    bid_sizes[pair] = book["bids"][0][1]
                 except (
                     FreqtradeException,
                     OSError,
@@ -109,11 +126,14 @@ class Journal:
                     TypeError,
                     ValueError,
                     IndexError,
+                    OverflowError,
                 ):
                     log.warning("No usable order book for %s", pair)
                     blocked[pair] = "book_unavailable"
                     continue
-                if q.buy_impact_bps is None or q.sell_impact_bps is None:
+                if self.market == "nse" and q.ask > stake:
+                    blocked[pair] = "share_too_large"
+                elif q.buy_impact_bps is None or q.sell_impact_bps is None:
                     blocked[pair] = "insufficient_depth"
                 elif q.spread_bps > 10:
                     blocked[pair] = "wide_spread"
@@ -124,7 +144,10 @@ class Journal:
             )
             db.executemany(
                 "INSERT INTO books VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                [(stamp, pair, stake, *q) for pair, q in books.items()],
+                [
+                    (stamp, pair, position_size(self.market, stake, q), *q)
+                    for pair, q in books.items()
+                ],
             )
             for o in active:
                 if o["pair"] in books:
@@ -138,6 +161,7 @@ class Journal:
                             books[o["pair"]],
                             stamp,
                             self.market,
+                            bid_sizes[o["pair"]],
                         )
 
             decisions = (

@@ -1,5 +1,5 @@
 """Read-only paper experiment. One process per database."""
-import datetime as dt, json, os, sqlite3, statistics, sys, time
+import datetime as dt, json, math, os, sqlite3, statistics, sys, time
 from urllib.request import Request, urlopen
 from urllib.parse import urlencode
 
@@ -30,13 +30,24 @@ def fetch(url, data=None):
     with urlopen(req,timeout=12) as r:
         return json.load(r)
 
+def valid_book(bid, ask, bid_size, ask_size):
+    return (0 < bid < ask < math.inf and 0 < bid_size < math.inf
+            and 0 < ask_size < math.inf)
+
+
+def valid_closes(prices):
+    return all(0 < value < math.inf for value in prices)
+
+
 def quote():
     if NSE: return upstox.book()
     q=fetch(ROOT+'book?level=1')
-    t=dt.datetime.fromisoformat(q['time'].replace('Z','+00:00')).timestamp()
+    stamp=dt.datetime.fromisoformat(q['time'])
+    if stamp.tzinfo is None: raise ValueError("Missing exchange timezone")
+    t=stamp.timestamp()
     b,v=map(float,q['bids'][0][:2])
     a,w=map(float,q['asks'][0][:2])
-    if q.get('auction_mode') or not -1<=time.time()-t<=10 or not (0<b<a and min(v,w)>0):
+    if q.get('auction_mode') or not -1<=time.time()-t<=10 or not valid_book(b,a,v,w):
         raise ValueError('Invalid or stale book')
     return t,b,a,v,w
 
@@ -98,6 +109,23 @@ def report(s):
 def pnl(p,b):
     return p['stake']*(b/p['price']*(1-p['fee'])/(1+p['fee'])-1)
 
+def save_state(db, state):
+    with db:
+        db.execute('INSERT OR REPLACE INTO state VALUES(1,?)', (json.dumps(state, allow_nan=False),))
+
+
+def entry_command(state, message):
+    command = message.get('text')
+    if command not in ('/pause', '/resume'):
+        return None
+    if not abs(time.time() - message.get('date', 0)) <= 120:
+        return 'Expired command. Send again.'
+    state['pause'] = command == '/pause'
+    if state['pause']:
+        state['pending'].clear()
+    return 'Entries paused. Exits active.' if state['pause'] else 'Entries enabled.'
+
+
 def run():
     if NSE: upstox.instrument()
     db=sqlite3.connect(LABEL.replace('|','-')+'.db' if NSE else 'paper.db')
@@ -106,8 +134,7 @@ def run():
     s=json.loads(row[0]) if row else dict(start=None,offset=0,bar=0,last=0,bots={'Hold':0,'Momentum':0,'Reversion':0},
         positions={},pending={},n=0,shadow=0,why={},pause=False,day='',calls=0)
     def save():
-        db.execute('INSERT OR REPLACE INTO state VALUES(1,?)',(json.dumps(s),))
-        db.commit()
+        save_state(db,s)
     def log(msg,notify=False):
         db.execute('INSERT INTO events VALUES(?,?)',(time.time(),msg))
         save()
@@ -122,10 +149,11 @@ def run():
                     m=u.get('message',{})
                     if str(m.get('chat',{}).get('id'))!=CHAT or m['chat']['type']!='private': continue
                     cmd=m.get('text','')
-                    if cmd in ('/pause','/resume'):
-                        s['pause']=cmd=='/pause'
-                        if s['pause']: s['pending'].clear()
-                    if cmd in ('/recent','/rejected'):
+                    reply=entry_command(s,m)
+                    if reply:
+                        save()
+                        send(reply)
+                    elif cmd in ('/recent','/rejected'):
                         pattern='%REJECT%' if cmd=='/rejected' else '%'
                         send('\n'.join(r[0] for r in db.execute("SELECT datetime(t,'unixepoch')||' '||msg FROM events WHERE msg LIKE ? ORDER BY rowid DESC LIMIT 10",(pattern,))) or 'No events')
                     else: send(report(s))
@@ -140,7 +168,7 @@ def run():
             tick(db,s,log)
             save()
             if '--once' in sys.argv: print(report(s)); return
-        except (ValueError,KeyError,IndexError,OSError,TypeError) as e:
+        except (ValueError,KeyError,IndexError,OSError,TypeError,OverflowError) as e:
             print('Skipped feed cycle',type(e).__name__,getattr(e,'code',''),flush=True)
             if '--once' in sys.argv: raise
         time.sleep(10)
@@ -157,7 +185,11 @@ def tick(db,s,log):
     done=DAYS and t>=s['start']+DAYS*86400
     for k,p in list(s['positions'].items()):
         r=b/p['price']-1
-        if not done and (k=='Hold' or (t-p['t']<3600 and -.01<r<.02)): continue
+        if 'exit' not in p:
+            if not done and (k=='Hold' or (t-p['t']<3600 and -.01<r<.02)): continue
+            p['exit']='trial end' if done else 'stop' if r<=-.01 else 'target' if r>=.02 else '60 min'
+            if v<p['qty'] or time.time()-t>10:
+                log(f"{k} triggered {p['exit']}, waiting for a fresh bid")
         if v<p['qty'] or time.time()-t>10: continue
         gain=pnl(p,b)
         del s['positions'][k]
@@ -165,7 +197,7 @@ def tick(db,s,log):
             s['n']+=1
             s['shadow']+=gain
         else: s['bots'][k]+=gain
-        reason='week end' if done else 'stop' if r<=-.01 else 'target' if r>=.02 else '60 min'
+        reason=p['exit']
         log(f"{k} sell {UNIT}{b} {reason} {gain:+.2f} pts • {p['why']}",not p['reject'])
     if done:
         s['pending'].clear()
@@ -189,14 +221,16 @@ def tick(db,s,log):
                 del s['pending'][k]
                 log(k+' insufficient points for one share')
                 continue
-            p['stake']=qty*a*(1+FEE)
         if w<qty: continue
+        if NSE:
+            p['stake']=qty*a*(1+FEE)
         del s['pending'][k]
         s['positions'][k]=dict(p,t=t,price=a,fee=FEE,qty=qty)
         log(f"{k} buy {UNIT}{a} • {p['why']}",not p['reject'])
     if int(t//300)<=s['bar']: return
     if NSE and dt.datetime.fromtimestamp(t,upstox.IST).time()<dt.time(9,46): return
     end,x=candles()
+    if not valid_closes(x): raise ValueError("Invalid candle")
     if time.time()-t>10: raise ValueError("slow feed")
     s['bar']=int(t//300)
     def queue(name,vote,why):
@@ -219,9 +253,10 @@ def tick(db,s,log):
     if z<=-2: queue('Reversion',True,f'30m z={z:.2f}')
     if x[-1]>high:
         queue('Momentum',True,why)
-        if not NSE and s['calls']<12:
+        if not NSE and s['calls']<12 and (os.getenv('OPENAI_API_KEY') or os.getenv('GEMINI_API_KEY')):
             s['calls']+=1
-            db.commit()
+            # Reserve a round durably before making a potentially billable call.
+            save_state(db,s)
             for name,(vote,detail) in filters(x).items():
                 queue(name,vote,why+' '+detail)
     if '--once' not in sys.argv: print(report(s),flush=True)

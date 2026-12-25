@@ -2,6 +2,7 @@
 
 import logging
 import sqlite3
+import time
 from contextlib import closing
 from pathlib import Path
 
@@ -9,11 +10,13 @@ from freqtrade.enums import RunMode, SignalDirection
 from freqtrade.persistence import Trade
 
 if __package__:
+    from .journal import quote
     from .lab.rules import CRYPTO_FEE, RULES, STOP, WARMUP, clean, enrich
     from .lab.selection import Selector, exit_check, loss_state
     from .MultiSignal import MultiSignal
     from .portfolio import Signal, day_start
 else:
+    from journal import quote
     from lab.rules import CRYPTO_FEE, RULES, STOP, WARMUP, clean, enrich
     from lab.selection import Selector, exit_check, loss_state
     from MultiSignal import MultiSignal
@@ -94,24 +97,54 @@ class Adaptive(MultiSignal):
         )
         return held, used, slots, why or frozen
 
+    def _order_check(self, pair, tag, amount, rate, now):
+        stamp = int(tag.partition("@")[2])
+        if not 0 <= now - stamp <= 90:
+            return "stale_data"
+        try:
+            book = self.dp.orderbook(pair, 10)
+            now = max(now, time.time())
+            q = quote(book, amount * rate, quantity=amount, now=now)
+        except Exception as exc:
+            log.warning("Final book unavailable for %s (%s)", pair, type(exc).__name__)
+            return "book_unavailable"
+        if now - stamp > 90:
+            return "stale_data"
+        if q.spread_bps > 10:
+            return "wide_spread"
+        if q.buy_impact_bps is None or q.sell_impact_bps is None:
+            return "insufficient_depth"
+        # A market order can cost more than Freqtrade's earlier top-of-book rate.
+        entry = max(rate, q.ask)
+        if (
+            amount * entry * (1 + q.buy_impact_bps / 10000)
+            > float(self.config["stake_amount"]) + 1e-8
+        ):
+            return "stake_or_risk"
+        with closing(sqlite3.connect(self.journal.path)) as db, db:
+            return self.journal.selector.recheck(
+                db,
+                pair,
+                tag,
+                int(now),
+                entry,
+                amount * entry,
+                self.config.get("fee", CRYPTO_FEE),
+                impact_bps=q.buy_impact_bps + q.sell_impact_bps,
+            )
+
     def confirm_trade_entry(self, pair, **kwargs):
         try:
-            now = kwargs["current_time"].timestamp()
             tag = kwargs["entry_tag"]
-            reason = None
-            if now - int(tag.partition("@")[2]) > 90:
-                reason = "stale_data"
-            elif (pair, tag) in self.allowed:
-                with closing(sqlite3.connect(self.journal.path)) as db, db:
-                    reason = self.journal.selector.recheck(
-                        db,
-                        pair,
-                        tag,
-                        int(now),
-                        kwargs["rate"],
-                        kwargs["amount"] * kwargs["rate"],
-                        self.config.get("fee", CRYPTO_FEE),
-                    )
+            if (pair, tag) not in self.allowed:
+                return False
+            reason = self._order_check(
+                pair,
+                tag,
+                kwargs["amount"],
+                kwargs["rate"],
+                kwargs["current_time"].timestamp(),
+            )
             if reason:
                 self.journal.claim(pair, tag, reason)
                 self.allowed.discard((pair, tag))

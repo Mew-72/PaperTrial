@@ -1,5 +1,6 @@
 import datetime as dt
 import json
+import math
 import os
 import re
 import time
@@ -30,17 +31,26 @@ def active():
             and get("v2/market/status/NSE")["status"] == "NORMAL_OPEN")
 
 
+def timestamp(value):
+    stamp = str(value)
+    if stamp.isdigit():
+        return int(stamp) / 1000
+    parsed = dt.datetime.fromisoformat(stamp)
+    if parsed.tzinfo is None:
+        raise ValueError("Missing exchange timezone")
+    return parsed.timestamp()
+
+
 def book():
     data = get("v2/market-quote/quotes?instrument_key=" + instrument())
     q, = data.values()
     if q["instrument_token"] != os.environ["UPSTOX_INSTRUMENT"]:
         raise ValueError("Wrong instrument")
-    stamp = str(q["timestamp"])
-    t = int(stamp)/1000 if stamp.isdigit() else dt.datetime.fromisoformat(stamp).timestamp()
+    t = timestamp(q["timestamp"])
     buy, sell = (q["depth"][side][0] for side in ("buy", "sell"))
     b, a = float(buy["price"]), float(sell["price"])
     v, w = int(buy["quantity"]), int(sell["quantity"])
-    if not (-1 <= time.time()-t <= 10 and 0 < b < a and min(v,w)>0):
+    if not (-1 <= time.time()-t <= 10 and 0 < b < a < math.inf and min(v,w)>0):
         raise ValueError("Invalid or stale book")
     return t,b,a,v,w
 
@@ -48,5 +58,5 @@ def book():
 def closes():
     end = int(time.time()//60)*60-60
     rows = get("v3/historical-candle/intraday/" + instrument() + "/minutes/1")["candles"]
-    prices = {int(dt.datetime.fromisoformat(r[0]).timestamp()): float(r[4]) for r in rows}
+    prices = {int(timestamp(r[0])): float(r[4]) for r in rows}
     return end, [prices[end-i*60] for i in range(30,-1,-1)]

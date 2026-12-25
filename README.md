@@ -39,7 +39,7 @@ python basket.py --check
 python basket.py
 ~~~
 
-No credentials needed. The check waits for live quotes and 21 completed one-minute candles per market without touching your account state. Use one basket process. Stop with Ctrl+C. Resume from basket.db. To start a fresh trial rename that database while stopped. Settings FEE_BPS and TRIAL_DAYS work as below. Includes optional Telegram alerts and control. AI remains in BTC comparison mode.
+No credentials needed. The check waits for live quotes and 21 consecutive completed one-minute candles per market without touching your account state. If Coinbase omits a minute, the log shows its UTC timestamp. Signals for that pair resume once the window is complete. Use one basket process. Stop with Ctrl+C. Resume from basket.db. To start a fresh trial rename that database while stopped. Settings FEE_BPS and TRIAL_DAYS work as below. Includes optional Telegram alerts and control. AI remains in BTC comparison mode.
 
 BTC, ETH, SOL and DOGE against USD share 5000 points ($60 fixed equivalent). Each minute a close above the previous 20 closes can trigger a 1000-point fractional buy, one per pair. At most 4000 deployed. New entries stop at realized account value of 4750 or less. Signals expire in 30 seconds. Entries require a ticker at least 250 ms after detection, spread up to 0.1% and sufficient displayed ask size.
 
@@ -88,7 +88,7 @@ Weekdays 09:15 to 15:30 IST, [normal session only](https://upstox.com/developer/
 
 Use a virtual environment. Install only the SDKs you need with python -m pip install openai google-genai. Set OPENAI_API_KEY and OPENAI_MODEL to a Responses-compatible model you can access. GEMINI_API_KEY enables the inherited experimental Gemini Decision 2 integration. SDK and account support unverified. Breakouts can send closes to enabled providers up to 12 rounds per UTC day and incur costs. Unavailable votes are logged. Leave blank for baseline.
 
-For Telegram set TG_TOKEN, message your bot privately, run python bot.py --chat before starting the worker and set TG_CHAT to your numeric ID. Use /status /recent /rejected /pause /resume. Pause blocks new entries only.
+For Telegram set TG_TOKEN, message your bot privately, run python bot.py --chat before starting the worker and set TG_CHAT to your numeric ID. Use /status /recent /rejected /pause /resume. Pause blocks new entries only. The worker ignores pause and resume requests older than two minutes. A triggered exit waits for enough bid depth even if the price recovers.
 
 ## Google Cloud VM for unattended runs
 

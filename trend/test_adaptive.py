@@ -85,6 +85,24 @@ class Research(unittest.TestCase):
             df.loc[400, "low"] = 200
             self.assertFalse(clean(df, market))
 
+    def test_missing_and_off_grid_bars(self):
+        bars = candles()
+        bars.loc[500, "volume"] = 0
+        self.assertFalse(clean(bars, "crypto"))
+        # A zero-volume benchmark index is still valid.
+        self.assertTrue(clean(bars, "nse"))
+        bars["date"] += pd.Timedelta(seconds=1)
+        self.assertFalse(clean(bars, "nse"))
+        sessions = [
+            pd.date_range(d, periods=75, freq="5min", tz=IST)
+            for d in pd.date_range("2026-12-14 09:15", periods=5)
+        ]
+        bars = candles(375)
+        bars["date"] = sessions[0].append(sessions[1:])
+        self.assertTrue(clean(bars, "nse"))
+        self.assertFalse(clean(bars.drop(74), "nse"))
+        self.assertFalse(clean(bars.drop(75), "nse"))
+
     def test_next_open_stop_before_target_and_fee(self):
         df = candles()
         df[list(FEATURES)] = 1
@@ -184,7 +202,7 @@ class Selection(Temp):
                 rows,
                 signals,
                 (set(), used, 4, freeze),
-                lambda *_: quote(),
+                lambda *_: quote(stamp=stamp),
                 12,
                 0.0015,
             )
@@ -256,6 +274,99 @@ class Selection(Temp):
                 db.execute("SELECT count(*) FROM reviews").fetchone()[0], 2
             )
 
+    def test_thin_exit_is_excluded_from_training(self):
+        self.scan()
+        with patch("time.time", return_value=T + 306):
+            self.journal.scan(
+                T + 300,
+                {PAIR: row()},
+                [],
+                (set(), 0, 4, False),
+                lambda *_: quote(110, T + 300, 0.11),
+                12,
+                0.0015,
+            )
+        with closing(sqlite3.connect(self.journal.path)) as db:
+            self.assertEqual(
+                db.execute(
+                    "SELECT exit_reason,gap FROM opportunities JOIN decisions USING(pair,tag)"
+                ).fetchone(),
+                ("target", 1),
+            )
+
+    def test_invalid_bar_cannot_create_shadow_target(self):
+        self.scan()
+        with patch("time.time", return_value=T + 606):
+            self.journal.scan(
+                T + 600,
+                {PAIR: dict(row(), high=110, data_ok=False)},
+                [],
+                (set(), 0, 4, False),
+                lambda *_: quote(stamp=T + 600),
+                12,
+                0.0015,
+            )
+        with closing(sqlite3.connect(self.journal.path)) as db:
+            self.assertEqual(
+                db.execute(
+                    "SELECT exit_at,gap FROM opportunities JOIN decisions USING(pair,tag)"
+                ).fetchone(),
+                (None, 1),
+            )
+
+    def test_weekly_model_replacement_cancels_pending_order(self):
+        self.scan()
+        self.selector.load_model(T)
+        # A weekly review can demote a rule without changing the training cutoff.
+        (self.root / "active-net3.json").write_text(
+            (ARTIFACTS / "crypto.json").read_text()
+        )
+        with closing(sqlite3.connect(self.journal.path)) as db:
+            reason = self.selector.recheck(
+                db, PAIR, f"flush@{T}", T + 7, 100, 12, 0.0015
+            )
+        self.assertEqual(reason, "model_changed")
+
+    def test_final_crypto_book_can_cancel_selection(self):
+        strategy = Adaptive({"stake_amount": 12})
+        strategy.journal = self.journal
+        strategy.dp = SimpleNamespace()
+        for i, (book, reason) in enumerate(
+            [
+                (quote(qty=0.05), "insufficient_depth"),
+                ({"bids": [(99, 1)], "asks": [(100, 1)]}, "wide_spread"),
+                (quote(stamp=T * 1000), "book_unavailable"),
+                (
+                    {"bids": [(99.99, 1)], "asks": [(100, 0.01), (101, 1)]},
+                    "risk_reward",
+                ),
+                ({"bids": [(120.99, 1)], "asks": [(121, 1)]}, "stake_or_risk"),
+            ]
+        ):
+            stamp = T + 300 * i
+            strategy.allowed = self.scan(stamp)
+            self.assertTrue(strategy.allowed)
+            strategy.dp.orderbook = lambda *_, snapshot=book: snapshot
+            with patch("time.time", return_value=stamp + 7):
+                self.assertFalse(
+                    strategy.confirm_trade_entry(
+                        PAIR,
+                        entry_tag=f"flush@{stamp}",
+                        amount=0.1,
+                        rate=100,
+                        side="long",
+                        current_time=NOW + timedelta(seconds=stamp - T + 7),
+                    )
+                )
+            self.assertFalse(strategy.allowed)
+            with closing(sqlite3.connect(self.journal.path)) as db:
+                self.assertEqual(
+                    db.execute(
+                        "SELECT reason FROM opportunities WHERE stamp=?", (stamp,)
+                    ).fetchone()[0],
+                    reason,
+                )
+
     def test_guard_and_approved_freqtrade_entry(self):
         strategy = Adaptive({"runmode": RunMode.LIVE, "dry_run": False})
         with self.assertRaises(ValueError):
@@ -269,6 +380,7 @@ class Selection(Temp):
             user_data_dir=self.root,
         )
         strategy.bot_start()
+        strategy.dp = SimpleNamespace(orderbook=lambda *_: quote())
         strategy.journal = self.journal
         strategy.allowed = self.scan()
         tag = f"flush@{T}"
@@ -284,6 +396,7 @@ class Selection(Temp):
                 strategy.get_entry_signal(PAIR, "5m", None), (SignalDirection.LONG, tag)
             )
         with (
+            patch("time.time", return_value=T),
             patch("strategies.MultiSignal.Trade.get_trades_proxy", return_value=[]),
             patch("strategies.Channel.Trade.get_total_closed_profit", return_value=0),
         ):
@@ -362,6 +475,37 @@ class IndianEquities(Temp):
             self.assertLess(p["net"], 0)
             self.assertEqual(p["reason"], "session_end")
         self.assertIn("2/4 entries", render("nse", root=self.root, now=close))
+
+    def test_exact_whole_share_depth_and_stop_retry_after_restart(self):
+        book = quote(130, qty=16)
+        with (
+            patch("time.time", return_value=T),
+            patch.object(Selector, "load_model", return_value=Approved()),
+        ):
+            choices = self.worker.journal.scan(
+                T,
+                {"ITC": row()},
+                [Signal("ITC", "flush", T, 1.0)],
+                (set(), 0, 2, False),
+                lambda *_: book,
+                2100,
+                0,
+            )
+        self.assertEqual(choices, {("ITC", self.tag)})
+        self.assertTrue(self.worker.fill("ITC", self.tag, book, NOW))
+        self.worker.settle({"ITC": quote(128, T + 5, 15)}, NOW + timedelta(seconds=5))
+        after = Equities(self.root, "test")
+        after.settle({"ITC": quote(130, T + 10, 16)}, NOW + timedelta(seconds=10))
+        with closing(after.connect()) as db:
+            p = db.execute("SELECT * FROM positions").fetchone()
+            self.assertEqual((p["exit"], p["reason"]), (129.99, "price_stop"))
+            self.assertEqual(db.execute("SELECT stake FROM books").fetchone()[0], 2080)
+
+    def test_reject_thin_sell_side_on_refresh(self):
+        self.pending("ITC")
+        book = quote(130)
+        book["bids"] = [(129.99, 15)]
+        self.assertFalse(self.worker.fill("ITC", self.tag, book, NOW))
 
     def test_cannot_buy_from_stale_or_small_book(self):
         for sym, book in (
@@ -531,6 +675,19 @@ class TelegramDesk(unittest.IsolatedAsyncioTestCase):
             )
             await tg._desk(update, SimpleNamespace(args=[]))
         tg._send_msg.assert_not_awaited()
+
+    async def test_delayed_control_cannot_resume_entries(self):
+        tg = object.__new__(DeskTelegram)
+        tg._send_msg = AsyncMock()
+        tg._rpc = SimpleNamespace(_rpc_start=lambda: self.fail("Stale command ran"))
+        update = SimpleNamespace(
+            effective_message=SimpleNamespace(
+                date=datetime.now(IST) - timedelta(minutes=3)
+            )
+        )
+        await DeskTelegram._start.__wrapped__(tg, update, None)
+        tg._send_msg.assert_awaited_once()
+        self.assertIn("Expired", tg._send_msg.await_args.args[0])
 
     def test_real_native_application_registers_desk_without_polling(self):
         tg = object.__new__(DeskTelegram)

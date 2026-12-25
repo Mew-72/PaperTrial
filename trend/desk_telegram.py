@@ -56,8 +56,17 @@ class DeskTelegram(Telegram):
         text = await asyncio.to_thread(render, cmd, arg)
         await self._send_msg(text[:3900], parse_mode=None)
 
+    async def _fresh_command(self, update):
+        sent = update.effective_message.date
+        if sent and abs((datetime.now(IST) - sent).total_seconds()) <= 120:
+            return True
+        await self._send_msg("Expired command. Send it again.", parse_mode=None)
+        return False
+
     @authorized_only
     async def _pause(self, update, context):
+        if not await self._fresh_command(update):
+            return
         (STATE / "paused").touch()
         self._rpc._rpc_pause()
         await self._send_msg(
@@ -67,6 +76,8 @@ class DeskTelegram(Telegram):
 
     @authorized_only
     async def _start(self, update, context):
+        if not await self._fresh_command(update):
+            return
         self._rpc._rpc_start()
         (STATE / "paused").unlink(missing_ok=True)
         await self._send_msg(
@@ -76,6 +87,8 @@ class DeskTelegram(Telegram):
 
     @authorized_only
     async def _stop(self, update, context):
+        if not await self._fresh_command(update):
+            return
         (STATE / "paused").touch()
         self._rpc._rpc_stop()
         await self._send_msg(
@@ -97,21 +110,24 @@ class DeskTelegram(Telegram):
             await asyncio.sleep(20)
             if not self._app.running:
                 continue
+            now = datetime.now(IST)
             try:
-                now = datetime.now(IST)
                 await digest(STATE, now, self._notify)
+            except (TelegramError, OSError, ValueError, sqlite3.Error) as exc:
+                log.warning("Daily digest unavailable (%s)", type(exc).__name__)
+            try:
                 if (STATE / "nse/opportunities.sqlite").exists():
                     events = []
                     for row in await asyncio.to_thread(ledger, STATE, "nse"):
                         label = f"NSE paper #{row['id']} {row['pair']} × {row['qty']}"
-                        if row["opened"] > since:
+                        if since < row["opened"] <= now.timestamp():
                             events.append(
                                 (
                                     row["opened"],
                                     f"{label} bought at INR {row['entry']:.2f} • {row['tag']}",
                                 )
                             )
-                        if row["closed"] and row["closed"] > since:
+                        if row["closed"] and since < row["closed"] <= now.timestamp():
                             events.append(
                                 (
                                     row["closed"],

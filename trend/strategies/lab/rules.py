@@ -129,10 +129,22 @@ def clean(df, market):
     section = df.iloc[-WARMUP:]
     if not section.date.is_monotonic_increasing or section.date.duplicated().any():
         return False
+    if not section.date.dt.floor("5min").equals(section.date):
+        return False
     gaps = section.date.diff().iloc[1:] != pd.Timedelta(minutes=5)
     if market == "nse":
-        dates = section.date.dt.tz_convert(IST).dt.date
-        gaps &= dates.eq(dates.shift()).iloc[1:]
+        local = section.date.dt.tz_convert(IST)
+        minute = local.dt.hour * 60 + local.dt.minute
+        # Accept overnight/weekend breaks only between complete sessions.
+        overnight = (
+            local.dt.date.ne(local.shift().dt.date)
+            & minute.shift().eq(925)
+            & minute.eq(555)
+        )
+        gaps &= ~overnight.iloc[1:]
+    elif (section.volume == 0).any():
+        # Freqtrade fills missing crypto bars with flat zero-volume candles.
+        return False
     cols = ["open", "high", "low", "close"]
     return bool(
         not gaps.any()

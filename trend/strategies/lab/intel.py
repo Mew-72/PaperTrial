@@ -7,6 +7,7 @@ import sqlite3
 import time
 from contextlib import closing
 from datetime import datetime
+from http.client import HTTPException
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
@@ -74,7 +75,7 @@ def parse_news(reply, symbols, now):
     urls = set()
     answers = []
     searched = False
-    if reply.get("status") != "completed":
+    if not isinstance(reply, dict) or reply.get("status") != "completed":
         raise ValueError("Incomplete search")
     for part in reply["output"]:
         if part["type"] == "web_search_call" and part.get("status") == "completed":
@@ -94,7 +95,10 @@ def parse_news(reply, symbols, now):
     events = []
     rejected = False
     start, close = equity_window(now)
-    for result in json.loads(answers[0])["events"]:
+    response = json.loads(answers[0])
+    if not isinstance(response, dict) or not isinstance(response.get("events"), list):
+        raise ValueError("Invalid news events")
+    for result in response["events"]:
         try:
             published = datetime.fromisoformat(result["published_utc"])
             link = urlsplit(result["url"])
@@ -152,6 +156,8 @@ class Intel:
               summary TEXT, url TEXT, risk INTEGER, review INTEGER, danger REAL, support REAL);
             CREATE INDEX IF NOT EXISTS by_time ON news(published);
             CREATE TABLE IF NOT EXISTS searches(request INTEGER, pair TEXT);
+            CREATE TABLE IF NOT EXISTS search_results(
+              request INTEGER PRIMARY KEY,available INTEGER);
             CREATE TABLE IF NOT EXISTS sessions(
               day TEXT,slot TEXT,started INTEGER,status TEXT,PRIMARY KEY(day,slot));
             CREATE TABLE IF NOT EXISTS assessments(
@@ -182,6 +188,8 @@ class Intel:
                     headers,
                     {"model": model, **payload},
                 )
+                if not isinstance(reply, dict):
+                    raise ValueError("Invalid provider response")
                 with db:
                     db.execute(
                         "UPDATE requests SET status='received', usage=? WHERE id=?",
@@ -272,6 +280,7 @@ class Intel:
             pending = []
             with db:
                 db.execute("UPDATE requests SET status='ok' WHERE id=?", (ident,))
+                db.execute("INSERT INTO search_results VALUES(?,?)", (ident, available))
                 db.executemany(
                     "INSERT INTO searches VALUES(?,?)", [(ident, p) for p in symbols]
                 )
@@ -330,7 +339,7 @@ class Intel:
                         for v in (danger, support, against)
                     ):
                         raise ValueError("Bad decision scores")
-                except (ValueError, KeyError, TypeError, OSError) as exc:
+                except (ValueError, KeyError, TypeError, OSError, HTTPException) as exc:
                     failure = exc
                     if getattr(exc, "code", None) in (401, 403, 429):
                         break
@@ -355,8 +364,10 @@ class Intel:
             found = {}
             for row in db.execute(
                 """SELECT pair,max(stamp) AS stamp FROM searches s JOIN requests r ON r.id=s.request
-                    WHERE stamp>? AND stamp<=? AND status='ok' GROUP BY pair""",
-                (now - 7 * 3600, now),
+                    LEFT JOIN search_results a ON a.request=r.id
+                    WHERE stamp>? AND stamp<=? AND coalesce(a.available,r.stamp)<=?
+                    AND status='ok' GROUP BY pair""",
+                (now - 7 * 3600, now, now),
             ):
                 if equity(row["pair"]) != (market == "nse"):
                     continue
@@ -429,7 +440,16 @@ def news_loop(root, pairs, stop):
     while not stop.is_set():
         try:
             intel.scheduled(pairs, os.environ, int(time.time()))
-        except (KeyError, ValueError, OSError, TypeError, sqlite3.Error) as exc:
+        except (
+            KeyError,
+            ValueError,
+            OSError,
+            TypeError,
+            AttributeError,
+            OverflowError,
+            HTTPException,
+            sqlite3.Error,
+        ) as exc:
             log.warning(
                 "News refresh unavailable (%s), using cached evidence only",
                 type(exc).__name__,

@@ -189,23 +189,32 @@ def exit_check(market, rule, price, bid, age, now, *, legacy=False):
     return None
 
 
-def mark(db, o, row, q, stamp, market):
+def mark(db, o, row, q, stamp, market, bid_size):
     price = o["entry_ask"]
     age = q.observed - o["entry_at"]
     rule = o["strategy"]
-    full = row is not None and o["entry_at"] <= stamp - 300
+    valid = row is not None and row.get("data_ok", False)
+    full = valid and o["entry_at"] <= stamp - 300
     high = max(q.bid, row["high"]) if full else q.bid
     low = min(q.bid, row["low"]) if full else q.bid
     prev = db.execute(
-        "SELECT max(observed) FROM books WHERE pair=? AND stamp<?", (o["pair"], stamp)
-    ).fetchone()[0]
+        "SELECT observed FROM books WHERE pair=? AND stamp=?", (o["pair"], stamp - 300)
+    ).fetchone()
+    # A shadow priced at the best bid is not usable training evidence if that
+    # bid could not absorb its original quantity.
+    gap = (
+        not valid
+        or not prev
+        or not 0 < q.observed - prev[0] <= 480
+        or bid_size * price < o["stake"] - 1e-8
+    )
     db.execute(
         """UPDATE decisions SET mfe=max(mfe,?),mae=min(mae,?),gap=max(gap,?)
                   WHERE pair=? AND tag=?""",
         (
             100 * (high / price - 1),
             100 * (low / price - 1),
-            int(not prev or q.observed - prev > 480),
+            int(gap),
             o["pair"],
             o["tag"],
         ),
@@ -228,7 +237,14 @@ def mark(db, o, row, q, stamp, market):
         return
     stake = o["stake"]
     value = stake * bid / price
-    cost = stock_cost(stake, value) if market == "nse" else (stake + value) * o["fee"]
+    if market == "nse":
+        overnight = (
+            datetime.fromtimestamp(q.observed, IST).date()
+            != datetime.fromtimestamp(o["entry_at"], IST).date()
+        )
+        cost = stock_cost(stake, value, delivery=overnight)
+    else:
+        cost = (stake + value) * o["fee"]
     db.execute(
         """UPDATE opportunities SET exit_at=?,exit_price=?,exit_reason=?,net_usdt=?
             WHERE pair=? AND tag=?""",
@@ -245,9 +261,13 @@ class Selector:
         self.paused = root / "paused"
         self.model = self.version = None
 
-    def load_model(self, now):
+    def model_version(self):
         path = current_path(self.directory, self.market)
-        version = (path, path.stat().st_mtime_ns)
+        return path, path.stat().st_mtime_ns
+
+    def load_model(self, now):
+        version = self.model_version()
+        path = version[0]
         if self.version != version:
             self.model = Ensemble.load(path, self.market, now)
             self.version = version
@@ -259,10 +279,10 @@ class Selector:
         except sqlite3.Error:
             return {}
 
-    def recheck(self, db, pair, tag, now, entry, stake, fee):
+    def recheck(self, db, pair, tag, now, entry, stake, fee, *, impact_bps=0.0):
         """Reprice the proposed order and record any intervening news veto."""
         state = review_for(self.cache(now), self.market, pair)
-        plan = trade_plan(self.market, entry, stake, fee)
+        plan = trade_plan(self.market, entry, stake, fee, impact_bps=impact_bps)
         db.execute(
             "UPDATE plans SET order_plan=?, last_review=? WHERE pair=? AND tag=?",
             (json.dumps(plan._asdict()), json.dumps(state), pair, tag),
@@ -271,6 +291,11 @@ class Selector:
             return "paused"
         if state["veto"]:
             return "news_veto"
+        if self.model is not None and (
+            not 0 <= now - self.model.cutoff <= MAX_AGE
+            or self.version != self.model_version()
+        ):
+            return "model_changed"
         return None if plan.allowed else "risk_reward"
 
     def choose(self, db, stamp, rows, signals, risk, blocked, books, stake, fee):

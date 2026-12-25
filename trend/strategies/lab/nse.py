@@ -59,7 +59,7 @@ def books(token, symbols):
         try:
             symbol = lookup[item["instrument_token"]]
             result[symbol] = depth(item, time.time())
-        except (IndexError, KeyError, ValueError, TypeError):
+        except (IndexError, KeyError, ValueError, TypeError, OverflowError):
             continue
     return result
 
@@ -135,9 +135,12 @@ class Equities:
                 ask, depth_size = book["asks"][0]
                 qty = int(min(STOCK_STAKE, cash * 0.99) / ask)
                 if (
-                    qty > 0
-                    and qty <= depth_size
-                    and quote(book, qty * ask).spread_bps <= 10
+                    0 < qty <= depth_size
+                    and qty <= book["bids"][0][1]
+                    and quote(
+                        book, qty * ask, whole=True, quantity=qty, now=epoch
+                    ).spread_bps
+                    <= 10
                 ):
                     reason = self.selector.recheck(
                         db, pair, tag, int(epoch), ask, qty * ask, 0
@@ -164,7 +167,9 @@ class Equities:
                 if not book or not -1 <= now.timestamp() - book["timestamp"] <= 10:
                     continue
                 bid, qty = book["bids"][0]
-                why = exit_check(
+                # Keep a triggered exit across thin books, price rebounds and restarts.
+                # An open position's reason is pending until its close is recorded.
+                why = p["reason"] or exit_check(
                     "nse",
                     p["tag"].partition("@")[0],
                     p["entry"],
@@ -173,7 +178,13 @@ class Equities:
                     now.timestamp(),
                     legacy=bool(p["legacy"]),
                 )
-                if not why or qty < p["qty"]:
+                if not why:
+                    continue
+                if qty < p["qty"]:
+                    db.execute(
+                        "UPDATE positions SET reason=? WHERE id=? AND closed IS NULL",
+                        (why, p["id"]),
+                    )
                     continue
                 buy, sell = p["entry"] * p["qty"], bid * p["qty"]
                 overnight = (
@@ -287,6 +298,7 @@ def run_nse(root, token, stop):
             TypeError,
             sqlite3.Error,
             IndexError,
+            OverflowError,
         ) as exc:
             log.warning(
                 "NSE data unavailable (%s). Check UPSTOX_TOKEN and market access.",
